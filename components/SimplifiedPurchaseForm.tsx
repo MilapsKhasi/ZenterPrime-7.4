@@ -4,6 +4,7 @@ import { Save, Loader2, Check, Lock } from 'lucide-react';
 // Fixed: Removed non-existent getDatePlaceholder from imports
 import { getActiveCompanyId, formatCurrency, parseDateFromInput, formatDate, getEffectiveCompanyInfo } from '../utils/helpers';
 import { supabase } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import { getDraft, saveDraft, clearDraft } from '../utils/draftManager';
 
 interface SimplifiedPurchaseFormProps {
@@ -100,19 +101,27 @@ const SimplifiedPurchaseForm: React.FC<SimplifiedPurchaseFormProps> = ({ initial
         is_deleted: false
       };
 
-      let error;
-      if (initialData?.id) {
-        const { error: err } = await supabase.from('purchase_bills').update(payload).eq('id', initialData.id);
-        error = err;
-      } else {
-        const { error: err } = await supabase.from('purchase_bills').insert([payload]);
-        error = err;
-      }
+      await runAccountingTransaction(
+        {
+          operationType: initialData?.id ? 'simplified_purchase_update' : 'simplified_purchase_create',
+          workspaceId: cid
+        },
+        async () => {
+          let error;
+          if (initialData?.id) {
+            const { error: err } = await supabase.from('purchase_bills').update(payload).eq('id', initialData.id);
+            error = err;
+          } else {
+            const { error: err } = await supabase.from('purchase_bills').insert([payload]);
+            error = err;
+          }
 
-      if (error) {
-        console.error("Supabase Error:", error);
-        throw new Error(error.message);
-      }
+          if (error) {
+            console.error("Supabase Error:", error);
+            throw new Error(error.message);
+          }
+        }
+      );
       
       clearDraft(draftKey);
       window.dispatchEvent(new Event('appSettingsChanged'));

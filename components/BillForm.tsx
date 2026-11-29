@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Trash2, Loader2, ChevronDown, UserPlus, UserRoundPen, Undo2, Redo2, ToggleLeft, ToggleRight, FileText, Lock, Building2, Handshake, Printer } from 'lucide-react';
 import { getActiveCompanyId, formatDate, parseDateFromInput, safeSupabaseSave, getSelectedLedgerIds, syncTransactionToCashbook, ensureStockItems, ensureParty, normalizeBill, getAppSettings, formatCurrency, toDisplayValue, READONLY_LEDGERS, fetchStockItemsWithBalance, getEffectiveCompanyInfo } from '../utils/helpers';
 import { supabase, getAuthUser } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import Modal from './Modal';
 import PartyForm from './PartyForm';
 import StockForm from './StockForm';
@@ -515,10 +516,22 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
           }
       };
       
-      const savedRes = await safeSupabaseSave('purchase_bills', payload, initialData?.id);
-      await ensureStockItems(normalizedLineItems, cid);
-      await ensureParty(trimmedVendorName, 'vendor', cid, resolvedPartyId || undefined);
-      if (payload.status === 'Paid' && savedRes.data) await syncTransactionToCashbook(savedRes.data[0]);
+      await runAccountingTransaction(
+        {
+          operationType: initialData?.id ? 'purchase_bill_update' : 'purchase_bill_create',
+          workspaceId: cid,
+          userId: user?.id
+        },
+        async () => {
+          const savedRes = await safeSupabaseSave('purchase_bills', payload, initialData?.id);
+          await ensureStockItems(normalizedLineItems, cid);
+          await ensureParty(trimmedVendorName, 'vendor', cid, resolvedPartyId || undefined);
+          if (payload.status === 'Paid' && savedRes.data) {
+            await syncTransactionToCashbook(savedRes.data[0]);
+          }
+          return savedRes;
+        }
+      );
       clearDraft(draftKey);
       setIsDraftRestored(false);
       window.dispatchEvent(new Event('appSettingsChanged'));

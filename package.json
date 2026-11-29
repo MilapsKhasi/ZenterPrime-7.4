@@ -51,7 +51,6 @@
     "productName": "ZenterPrime",
     "copyright": "Copyright © 2026 ZenterPrime",
     "directories": {
-      "buildResources": "build",
       "output": "dist-electron"
     },
     "files": [
@@ -60,7 +59,7 @@
       "package.json"
     ],
     "win": {
-      "icon": "build/icon.ico",
+      "icon": "electron/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -83,9 +82,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "ZenterPrime",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico"
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "installerHeaderIcon": "electron/icon.ico"
     }
   }
 }

@@ -11,6 +11,7 @@ import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
 import SectionIcon from '../components/SectionIcon';
 import { supabase } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
 import { ActionMenu, ActionMenuItem } from '../components/ActionMenu';
@@ -135,11 +136,19 @@ const Sales = () => {
     setDeleteDialog({ isOpen: false, invoice: null });
 
     verifyAction('Delete Sales Invoice', async () => {
-      const { error } = await supabase.from('sales_invoices').update({ is_deleted: true }).eq('id', inv.id);
-      if (!error) {
-          await unsyncTransactionFromCashbook(inv);
-          loadData();
-          window.dispatchEvent(new Event('appSettingsChanged'));
+      try {
+        await runAccountingTransaction(
+          { operationType: 'sales_invoice_delete', workspaceId: getActiveCompanyId() },
+          async () => {
+            const { error } = await supabase.from('sales_invoices').update({ is_deleted: true }).eq('id', inv.id);
+            if (error) throw error;
+            await unsyncTransactionFromCashbook(inv);
+          }
+        );
+        loadData();
+        window.dispatchEvent(new Event('appSettingsChanged'));
+      } catch (err) {
+        console.error('Error deleting sales invoice:', err);
       }
     });
   };

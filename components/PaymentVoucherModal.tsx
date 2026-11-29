@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Loader2, Calendar, CreditCard, FileText, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
 import Modal from './Modal';
 import { supabase } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import { getActiveCompanyId, formatDate, normalizeBill, safeSupabaseSave, syncTransactionToCashbook, formatCurrency, isTransactionForParty } from '../utils/helpers';
 export { isTransactionForParty };
 import { getDraft, saveDraft, clearDraft } from '../utils/draftManager';
@@ -318,19 +319,28 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
         payload.bill_number = generatedNo;
       }
 
-      const res = await safeSupabaseSave(table, payload);
+      await runAccountingTransaction(
+        {
+          operationType: isReceipt ? 'receipt_voucher_create' : 'payment_voucher_create',
+          workspaceId: cid
+        },
+        async () => {
+          const res = await safeSupabaseSave(table, payload);
 
-      if (res && res.data && res.data[0]) {
-        await syncTransactionToCashbook(res.data[0]);
-      }
+          if (res && res.data && res.data[0]) {
+            await syncTransactionToCashbook(res.data[0]);
+          }
 
-      // Update linked bills status to 'Paid'
-      if (selectedBillIds.length > 0) {
-        await supabase
-          .from(table)
-          .update({ status: 'Paid' })
-          .in('id', selectedBillIds);
-      }
+          // Update linked bills status to 'Paid'
+          if (selectedBillIds.length > 0) {
+            const { error: linkErr } = await supabase
+              .from(table)
+              .update({ status: 'Paid' })
+              .in('id', selectedBillIds);
+            if (linkErr) throw linkErr;
+          }
+        }
+      );
 
       clearDraft(draftKey);
       setIsDraftRestored(false);

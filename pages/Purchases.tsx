@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Edit, Trash2, Filter, ChevronDown, Loader2, ReceiptText, Plus, CheckCircle2, Clock, ArrowUpCircle } from 'lucide-react';
-import { formatCurrency, formatDate, getActiveCompanyId, normalizeBill } from '../utils/helpers';
+import { formatCurrency, formatDate, getActiveCompanyId, normalizeBill, unsyncTransactionFromCashbook } from '../utils/helpers';
 import Modal from '../components/Modal';
 import BillForm from '../components/BillForm';
 import ConfirmDialog from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
 import SectionIcon from '../components/SectionIcon';
 import { supabase } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
 import { ActionMenu } from '../components/ActionMenu';
@@ -80,13 +81,25 @@ const Purchases = () => {
 
   const confirmDelete = async () => {
     if (!deleteDialog.bill) return;
-    const billId = deleteDialog.bill.id;
+    const bill = deleteDialog.bill;
+    const billId = bill.id;
     setDeleteDialog({ isOpen: false, bill: null });
 
     verifyAction('Delete Purchase Bill', async () => {
-      const { error } = await supabase.from('purchase_bills').update({ is_deleted: true }).eq('id', billId);
-      if (error) alert('Error deleting: ' + error.message);
-      else loadData();
+      try {
+        await runAccountingTransaction(
+          { operationType: 'purchase_bill_delete', workspaceId: getActiveCompanyId() },
+          async () => {
+            const { error } = await supabase.from('purchase_bills').update({ is_deleted: true }).eq('id', billId);
+            if (error) throw error;
+            await unsyncTransactionFromCashbook(bill);
+          }
+        );
+        loadData();
+        window.dispatchEvent(new Event('appSettingsChanged'));
+      } catch (err: any) {
+        alert('Error deleting: ' + (err?.message || err));
+      }
     });
   };
 

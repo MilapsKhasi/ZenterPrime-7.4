@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { supabase, isNetworkError } from '../lib/supabase';
+import {
+  initIndexedDB,
+  saveWorkspaceCacheEntries,
+  getWorkspaceCacheByUser,
+  WorkspaceCacheEntry
+} from '../lib/idb';
 import { migrateCustomersToParties } from '../utils/partiesMigration';
 import { useDeviceVerification } from './DeviceVerificationContext';
 
@@ -149,7 +155,32 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return true;
       });
 
+      await initIndexedDB();
+
+      const cacheAuthorizedWorkspaces = (list: Company[]) => {
+        if (!isRealUser || list.length === 0) return;
+        const nowIso = new Date().toISOString();
+        const entries: WorkspaceCacheEntry[] = list.map((c) => ({
+          id: String(c.id),
+          userId: session.user.id,
+          name: c.name,
+          gstin: c.gstin,
+          address: c.address,
+          phone: c.phone,
+          partner_company_id: c.partner_company_id ?? null,
+          created_by: c.created_by,
+          user_id: c.user_id,
+          is_deleted: false,
+          raw: c as any,
+          cachedAt: nowIso,
+          lastSyncedAt: hadNetworkError ? null : nowIso,
+          tablesCached: []
+        }));
+        saveWorkspaceCacheEntries(entries).catch(() => {});
+      };
+
       if (filtered.length > 0) {
+        cacheAuthorizedWorkspaces(filtered);
         const firstComp = filtered[0];
         setActiveCompany(firstComp);
         saveCompanyToStorage(firstComp);
@@ -157,7 +188,39 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
           await supabase.from('profiles').upsert({ id: session.user.id, active_company_id: firstComp.id });
         }
       } else if (hadNetworkError) {
-        // Offline fallback: preserve the previously selected active workspace for this exact user
+        // Offline fallback 1: restore from dedicated IndexedDB `workspace_cache` strictly scoped to this user
+        const cachedWorkspaces = isRealUser
+          ? (await getWorkspaceCacheByUser(session.user.id)).filter(
+              (w) =>
+                !w.is_deleted &&
+                w.id !== 'local-company-1' &&
+                w.userId === session.user.id
+            )
+          : [];
+
+        const matchedCached =
+          (targetId && cachedWorkspaces.find((w) => w.id === targetId)) ||
+          (storedId && cachedWorkspaces.find((w) => w.id === storedId)) ||
+          cachedWorkspaces[0] ||
+          null;
+
+        if (matchedCached) {
+          const restored: Company = {
+            id: matchedCached.id,
+            name: matchedCached.name,
+            gstin: matchedCached.gstin,
+            address: matchedCached.address,
+            phone: matchedCached.phone,
+            partner_company_id: matchedCached.partner_company_id || undefined,
+            created_by: matchedCached.created_by || session.user.id,
+            user_id: matchedCached.user_id || session.user.id
+          };
+          setActiveCompany(restored);
+          saveCompanyToStorage(restored);
+          return;
+        }
+
+        // Offline fallback 2: preserve the previously selected active workspace for this exact user
         // rather than clearing localStorage during a temporary disconnect.
         const scopedUserId = localStorage.getItem('active_idb_user_id');
         const cachedName = localStorage.getItem('activeCompanyName');

@@ -12,6 +12,7 @@ import {
 } from '../utils/helpers';
 import { supabase, getAuthUser } from '../lib/supabase';
 import { processOfflineSyncQueue } from '../lib/syncEngine';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { exportFullDatabaseToFolder, downloadStandaloneOfflineLauncher, downloadWindowsExePackage } from '../utils/offlineHelper';
 import { useLicense } from '../context/LicenseContext';
@@ -317,8 +318,13 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   const handleRecover = async (item: any) => {
     try {
-      const { error } = await supabase.from(item.table).update({ is_deleted: false }).eq('id', item.id);
-      if (error) throw error;
+      await runAccountingTransaction(
+        { operationType: 'recycle_bin_restore', workspaceId: item.table === 'companies' ? item.id : cid },
+        async () => {
+          const { error } = await supabase.from(item.table).update({ is_deleted: false }).eq('id', item.id);
+          if (error) throw error;
+        }
+      );
       await fetchRecycleData();
       window.dispatchEvent(new Event('appSettingsChanged'));
     } catch (err: any) {

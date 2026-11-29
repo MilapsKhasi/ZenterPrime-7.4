@@ -5,7 +5,14 @@ import {
   syncUserWorkspaceDataToIndexedDB,
   refreshSessionOnReconnect
 } from '../lib/supabase';
-import { ensureIDBUserScope } from '../lib/idb';
+import {
+  initIndexedDB,
+  ensureIDBUserScope,
+  recoverInterruptedSyncEntries,
+  saveSessionMetadataIDB,
+  clearSessionMetadataIDB
+} from '../lib/idb';
+import { processOfflineSyncQueue } from '../lib/syncEngine';
 import {
   checkDeviceAuthorization,
   verifyZPinWithServer,
@@ -104,7 +111,9 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
           setRateLimit(null);
         }
 
+        await initIndexedDB();
         await ensureIDBUserScope(user.id);
+        await recoverInterruptedSyncEntries().catch(() => {});
 
         // Reuse verified state for ordinary tab switches / visibility re-checks within the same verified user
         if (!force && isDeviceVerifiedRef.current && verifiedUserIdRef.current === user.id) {
@@ -152,8 +161,20 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
           setIsDeviceVerified(true);
           setDeviceVerifiedSession(true);
           setLastVerified(Date.now());
+          const nowIso = new Date().toISOString();
+          saveSessionMetadataIDB({
+            userId: user.id,
+            email: user.email || '',
+            activeWorkspaceId: typeof window !== 'undefined' ? localStorage.getItem('activeCompanyId') : null,
+            lastOnlineVerifiedAt: result.offlineVerified ? (localStorage.getItem('device_last_verified') || nowIso) : nowIso,
+            updatedAt: nowIso
+          }).catch(() => {});
           if (!result.offlineVerified) {
-            syncUserWorkspaceDataToIndexedDB(user.id).catch(() => {});
+            processOfflineSyncQueue()
+              .catch(() => {})
+              .finally(() => {
+                syncUserWorkspaceDataToIndexedDB(user.id).catch(() => {});
+              });
           }
         } else {
           verifiedUserIdRef.current = null;
@@ -187,6 +208,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
       const sessionUserId = session?.user?.id || null;
 
       if (event === 'SIGNED_OUT' || !session?.user) {
+        const prevUid = verifiedUserIdRef.current || currentUserIdRef.current;
         verifiedUserIdRef.current = null;
         wasOfflineVerifiedRef.current = false;
         setIsDeviceVerified(false);
@@ -197,6 +219,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
         setIsCheckingDevice(false);
         setCurrentUserId(null);
         setRateLimit(null);
+        clearSessionMetadataIDB(prevUid || undefined).catch(() => {});
         return;
       }
 
@@ -235,7 +258,8 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
       if (wasOfflineVerifiedRef.current || !isDeviceVerifiedRef.current) {
         await checkStatus(true);
       } else {
-        // Silently sync workspace data after reconnecting
+        // Flush pending offline transactions BEFORE pulling fresh remote snapshots
+        await processOfflineSyncQueue({ forceRetry: true }).catch(() => {});
         syncUserWorkspaceDataToIndexedDB(uid, true).catch(() => {});
       }
     };
@@ -315,6 +339,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
     setDeviceCheckError(null);
     setLastVerified(null);
     localStorage.removeItem('device_last_verified');
+    clearSessionMetadataIDB(uid || undefined).catch(() => {});
     clearStoredBrowserVerificationKey(uid).catch(() => {});
   };
 

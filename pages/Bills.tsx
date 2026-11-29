@@ -12,6 +12,7 @@ import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
 import SectionIcon from '../components/SectionIcon';
 import { supabase } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
@@ -208,11 +209,19 @@ const Bills = () => {
     setDeleteDialog({ isOpen: false, bill: null });
 
     verifyAction('Delete Purchase Bill', async () => {
-      const { error } = await supabase.from('purchase_bills').update({ is_deleted: true }).eq('id', bill.id);
-      if (!error) {
-        await unsyncTransactionFromCashbook(bill);
+      try {
+        await runAccountingTransaction(
+          { operationType: 'purchase_bill_delete', workspaceId: getActiveCompanyId() },
+          async () => {
+            const { error } = await supabase.from('purchase_bills').update({ is_deleted: true }).eq('id', bill.id);
+            if (error) throw error;
+            await unsyncTransactionFromCashbook(bill);
+          }
+        );
         loadData();
         window.dispatchEvent(new Event('appSettingsChanged'));
+      } catch (err) {
+        console.error('Error deleting purchase bill:', err);
       }
     });
   };

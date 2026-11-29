@@ -1,15 +1,33 @@
 import { createClient } from '@supabase/supabase-js';
-import { 
-  initIndexedDB, 
-  idbMemoryCache, 
-  saveAllToIDB, 
-  upsertToIDB, 
+import {
+  initIndexedDB,
+  idbMemoryCache,
+  idbRecordEnvelopeCache,
+  makeLocalKey,
+  extractWorkspaceId,
+  getRecordEnvelopeSync,
+  reconcileRemoteTableSnapshot,
+  commitLocalTransactionAtomic,
+  putRecordEnvelopes,
+  deleteRecordEnvelopesByKeys,
+  saveWorkspaceCacheEntries,
+  updateSyncMetadata,
+  saveAllToIDB,
+  upsertToIDB,
   deleteFromIDB,
   clearAllDataStoresIDB,
   ensureIDBUserScope,
-  IDBStoreName 
+  IDBStoreName,
+  StoredRecordEnvelope,
+  SyncQueueEntry,
+  WorkspaceCacheEntry
 } from './idb';
-import { enqueueOfflineOp } from './syncEngine';
+import {
+  generateUuid,
+  getActiveTransaction,
+  stageTransactionMutation,
+  markTransactionOffline
+} from './offlineTransaction';
 
 import { resolveSupabaseClientConfig } from './supabaseConfig';
 
@@ -17,9 +35,10 @@ if (typeof window !== 'undefined') {
   initIndexedDB().catch((err) => console.warn('[IndexedDB] Init warning:', err));
 }
 
+const viteEnv = (import.meta as any)?.env || {};
 const { url: finalUrl, anonKey: supabaseAnonKey } = resolveSupabaseClientConfig(
-  import.meta.env.VITE_SUPABASE_URL,
-  import.meta.env.VITE_SUPABASE_ANON_KEY
+  viteEnv.VITE_SUPABASE_URL,
+  viteEnv.VITE_SUPABASE_ANON_KEY
 );
 
 export const SUPABASE_URL = finalUrl;
@@ -266,7 +285,8 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
     !userId ||
     !isDeviceVerifiedSession ||
     isSyncingWorkspaces ||
-    (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true')
+    (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') ||
+    (typeof navigator !== 'undefined' && !navigator.onLine)
   ) {
     return;
   }
@@ -282,21 +302,32 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
   isSyncingWorkspaces = true;
 
   try {
+    await initIndexedDB();
     await ensureIDBUserScope(userId);
+
+    // CRITICAL: Always flush queued offline transactions BEFORE pulling remote snapshots
+    // so local accounting mutations are never raced or stale-overwritten.
+    try {
+      const { processOfflineSyncQueue } = await import('./syncEngine');
+      await processOfflineSyncQueue();
+    } catch (queueErr) {
+      console.warn('[IndexedDB Sync] Pre-pull queue drain warning:', queueErr);
+    }
+
     console.log(`[IndexedDB Sync] Syncing workspace data for user: ${userId}`);
 
     const [compRes, profRes, licRes] = await Promise.all([
-      supabase
+      realSupabase
         .from('companies')
         .select('*')
         .or(`created_by.eq.${userId},user_id.eq.${userId}`)
         .eq('is_deleted', false),
-      supabase
+      realSupabase
         .from('profiles')
         .select('*')
         .eq('id', userId)
         .maybeSingle(),
-      supabase
+      realSupabase
         .from('licenses')
         .select('*')
         .eq('user_id', userId)
@@ -304,10 +335,10 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
     ]);
 
     if (profRes?.data) {
-      await saveAllToIDB('profiles', [profRes.data]);
+      await reconcileRemoteTableSnapshot('profiles', [profRes.data]);
     }
     if (licRes?.data) {
-      await saveAllToIDB('licenses', [licRes.data]);
+      await reconcileRemoteTableSnapshot('licenses', [licRes.data]);
     }
 
     const { data: companies, error: compErr } = compRes || {};
@@ -321,9 +352,11 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
       return;
     }
 
-    await saveAllToIDB('companies', companies);
+    await reconcileRemoteTableSnapshot('companies', companies);
 
     const companyIds = companies.map((c: any) => c.id).filter(Boolean);
+    const nowIso = new Date().toISOString();
+
     if (companyIds.length === 0) {
       lastSyncedUserId = userId;
       lastSyncTimestamp = Date.now();
@@ -338,6 +371,7 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
       'vendors',
       'stock_items',
       'stock_groups',
+      'stock_godowns',
       'godowns',
       'cashbook',
       'cashbooks',
@@ -346,22 +380,54 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
       'payment_vouchers'
     ] as const;
 
+    const cachedTables: string[] = [];
+    const tableTimestamps: Record<string, string> = {};
+
     await Promise.all(
       workspaceTables.map(async (table) => {
         try {
-          const { data: rows, error: tableErr } = await supabase
+          const { data: rows, error: tableErr } = await realSupabase
             .from(table)
             .select('*')
             .in('company_id', companyIds);
 
           if (!tableErr && Array.isArray(rows)) {
-            await saveAllToIDB(table as IDBStoreName, rows);
+            await reconcileRemoteTableSnapshot(table, rows, companyIds);
+            cachedTables.push(table);
+            tableTimestamps[table] = new Date().toISOString();
           }
         } catch (tableErr) {
           console.warn(`[IndexedDB Sync] Error syncing table ${table}:`, tableErr);
         }
       })
     );
+
+    // Populate dedicated `workspace_cache` entries for instant offline workspace restoration
+    const workspaceEntries: WorkspaceCacheEntry[] = companies.map((c: any) => ({
+      id: String(c.id),
+      userId,
+      name: c.name || 'Unnamed Workspace',
+      gstin: c.gstin,
+      address: c.address,
+      phone: c.phone,
+      partner_company_id: c.partner_company_id ?? null,
+      created_by: c.created_by,
+      user_id: c.user_id,
+      is_deleted: Boolean(c.is_deleted === true),
+      raw: c,
+      cachedAt: nowIso,
+      lastSyncedAt: nowIso,
+      tablesCached: cachedTables
+    }));
+    await saveWorkspaceCacheEntries(workspaceEntries);
+
+    for (const cid of companyIds) {
+      await updateSyncMetadata(`workspace:${cid}`, {
+        workspaceId: String(cid),
+        lastSuccessfulSyncAt: nowIso,
+        tableTimestamps
+      });
+    }
 
     lastSyncedUserId = userId;
     lastSyncTimestamp = Date.now();
@@ -385,15 +451,14 @@ function autoCacheOnlineResult(table: string, result: any) {
   }
 }
 
-// --- Mock Offline Supabase Client ---
+// --- Local Offline-First IndexedDB Query & Mutation Builder ---
 class MockBuilder {
   table: string;
   filters: Array<(item: any) => boolean> = [];
-  orderByField: string | null = null;
-  orderAscending: boolean = true;
+  orderClauses: Array<{ column: string; ascending: boolean }> = [];
   limitNum: number | null = null;
   isHead: boolean = false;
-  pendingOp: (() => any) | null = null;
+  pendingOp: (() => Promise<any>) | null = null;
 
   constructor(table: string) {
     this.table = table;
@@ -401,30 +466,117 @@ class MockBuilder {
 
   getItems() {
     if (idbMemoryCache[this.table] && Array.isArray(idbMemoryCache[this.table]) && idbMemoryCache[this.table].length > 0) {
-      return idbMemoryCache[this.table];
+      return [...idbMemoryCache[this.table]];
     }
-    const key = `local_db_${this.table}`;
-    const raw = localStorage.getItem(key);
-    if (!raw) return idbMemoryCache[this.table] || [];
-    try {
-      const items = JSON.parse(raw);
-      if (Array.isArray(items) && items.length > 0) {
-        idbMemoryCache[this.table] = items;
-        upsertToIDB(this.table as IDBStoreName, items);
+    if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
+      const key = `local_db_${this.table}`;
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        try {
+          const items = JSON.parse(raw);
+          if (Array.isArray(items) && items.length > 0) {
+            idbMemoryCache[this.table] = items;
+            upsertToIDB(this.table as IDBStoreName, items);
+            return [...items];
+          }
+        } catch {}
       }
-      return items;
-    } catch {
-      return idbMemoryCache[this.table] || [];
     }
+    return [...(idbMemoryCache[this.table] || [])];
   }
 
-  saveItems(items: any[]) {
-    idbMemoryCache[this.table] = items;
-    saveAllToIDB(this.table as IDBStoreName, items);
-    const key = `local_db_${this.table}`;
-    try {
-      localStorage.setItem(key, JSON.stringify(items));
-    } catch {}
+  private async commitStandaloneMutation(params: {
+    envelopesToPut: StoredRecordEnvelope[];
+    keysToDelete?: string[];
+    queueOps: Array<{
+      op: 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE';
+      recordId: string;
+      payload?: Record<string, any>;
+      previousData?: Record<string, any> | null;
+      baseRemoteSyncedAt?: string | null;
+      workspaceId?: string;
+    }>;
+  }) {
+    const isDemoOffline =
+      typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true';
+
+    if (isDemoOffline) {
+      if (params.keysToDelete && params.keysToDelete.length > 0) {
+        await deleteRecordEnvelopesByKeys(params.keysToDelete);
+      }
+      if (params.envelopesToPut.length > 0) {
+        await putRecordEnvelopes(params.envelopesToPut);
+      }
+      try {
+        localStorage.setItem(`local_db_${this.table}`, JSON.stringify(idbMemoryCache[this.table] || []));
+      } catch {}
+      return;
+    }
+
+    if (params.queueOps.length === 0) {
+      if (params.keysToDelete && params.keysToDelete.length > 0) {
+        await deleteRecordEnvelopesByKeys(params.keysToDelete);
+      }
+      if (params.envelopesToPut.length > 0) {
+        await putRecordEnvelopes(params.envelopesToPut);
+      }
+      return;
+    }
+
+    const txId = generateUuid();
+    const now = Date.now();
+    const workspaceId =
+      params.queueOps[0]?.workspaceId ||
+      (typeof window !== 'undefined' ? localStorage.getItem('activeCompanyId') || '__global__' : '__global__');
+    const userId =
+      (typeof window !== 'undefined' ? localStorage.getItem('active_idb_user_id') || undefined : undefined);
+
+    const singleOp = params.queueOps.length === 1 ? params.queueOps[0] : null;
+    const queueEntry: SyncQueueEntry = {
+      id: txId,
+      txId,
+      idempotencyKey: `tx_${txId}`,
+      workspaceId,
+      userId,
+      operationType: `${this.table}_${(singleOp?.op || 'batch').toLowerCase()}`,
+      operations: params.queueOps.map((q) => ({
+        table: this.table,
+        op: q.op,
+        recordId: q.recordId,
+        payload: q.payload,
+        previousData: q.previousData ?? null,
+        baseRemoteSyncedAt: q.baseRemoteSyncedAt ?? null,
+        workspaceId: q.workspaceId || workspaceId
+      })),
+      table: singleOp ? this.table : undefined,
+      op: singleOp?.op,
+      recordId: singleOp?.recordId,
+      payload: singleOp?.payload,
+      company_id: workspaceId !== '__global__' ? workspaceId : undefined,
+      timestamp: now,
+      createdAt: new Date(now).toISOString(),
+      retryCount: 0,
+      status: 'PENDING',
+      lastAttemptAt: null,
+      nextRetryAt: null,
+      lastError: null,
+      conflictDetails: null
+    };
+
+    await commitLocalTransactionAtomic({
+      envelopesToPut: params.envelopesToPut,
+      keysToDelete: params.keysToDelete || [],
+      queueEntry,
+      workspaceId
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('offlineSyncUpdated', {
+          detail: { type: 'queued', txId, table: this.table, workspaceId }
+        })
+      );
+    }
   }
 
   select(columns?: string, options?: { count?: string; head?: boolean }) {
@@ -450,8 +602,51 @@ class MockBuilder {
   }
 
   not(column: string, operator: string, value: any) {
-    if (operator === 'eq') {
+    const op = String(operator || '').toLowerCase();
+    if (op === 'eq') {
       this.filters.push((item: any) => String(item[column]) !== String(value));
+    } else if (op === 'neq') {
+      this.filters.push((item: any) => String(item[column]) === String(value));
+    } else if (op === 'is') {
+      this.filters.push((item: any) => {
+        const val = item?.[column];
+        if (value === null || value === 'null') {
+          return val !== null && val !== undefined;
+        }
+        if (value === true || value === 'true') {
+          return val !== true;
+        }
+        if (value === false || value === 'false') {
+          return val !== false;
+        }
+        return val !== value;
+      });
+    } else if (op === 'in') {
+      const vals = Array.isArray(value)
+        ? value.map((v) => String(v))
+        : String(value || '')
+            .replace(/^\(/, '')
+            .replace(/\)$/, '')
+            .split(',')
+            .map((v) => v.trim().replace(/^"|"$/g, ''));
+      const set = new Set(vals);
+      this.filters.push((item: any) => !set.has(String(item?.[column])));
+    } else if (op === 'ilike') {
+      const clean = String(value || '').replace(/%/g, '').toLowerCase();
+      this.filters.push((item: any) => {
+        const val = item?.[column];
+        if (val === null || val === undefined) return true;
+        const s = String(val).toLowerCase();
+        return String(value || '').includes('%') ? !s.includes(clean) : s !== clean;
+      });
+    } else if (op === 'like') {
+      const clean = String(value || '').replace(/%/g, '');
+      this.filters.push((item: any) => {
+        const val = item?.[column];
+        if (val === null || val === undefined) return true;
+        const s = String(val);
+        return String(value || '').includes('%') ? !s.includes(clean) : s !== clean;
+      });
     }
     return this;
   }
@@ -622,8 +817,10 @@ class MockBuilder {
   }
 
   order(column: string, options?: { ascending?: boolean }) {
-    this.orderByField = column;
-    this.orderAscending = options?.ascending !== false;
+    this.orderClauses.push({
+      column,
+      ascending: options?.ascending !== false
+    });
     return this;
   }
 
@@ -633,102 +830,93 @@ class MockBuilder {
   }
 
   insert(rows: any | any[]) {
-    this.pendingOp = () => {
-      const items = this.getItems();
+    this.pendingOp = async () => {
       const newRows = Array.isArray(rows) ? rows : [rows];
       const inserted: any[] = [];
+      const activeTx = getActiveTransaction();
+      const nowIso = new Date().toISOString();
+      const envelopesToPut: StoredRecordEnvelope[] = [];
+      const queueOps: Array<{
+        op: 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE';
+        recordId: string;
+        payload?: Record<string, any>;
+        previousData?: Record<string, any> | null;
+        baseRemoteSyncedAt?: string | null;
+        workspaceId?: string;
+      }> = [];
+
       for (const row of newRows) {
+        const recordId = row?.id ? String(row.id) : generateUuid();
         const newRow = {
-          id: row.id || ('loc_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9)),
-          created_at: new Date().toISOString(),
-          ...row
+          created_at: nowIso,
+          ...row,
+          id: recordId
         };
-        items.push(newRow);
         inserted.push(newRow);
-        enqueueOfflineOp({
-          table: this.table,
-          op: 'INSERT',
-          recordId: newRow.id,
-          payload: newRow
-        }).catch(() => {});
+        const wsId = extractWorkspaceId(this.table, newRow);
+
+        if (activeTx) {
+          stageTransactionMutation({
+            table: this.table,
+            op: 'INSERT',
+            recordId,
+            payload: newRow,
+            isOffline: true,
+            workspaceId: wsId
+          });
+        } else {
+          const env: StoredRecordEnvelope = {
+            localKey: makeLocalKey(this.table, recordId),
+            localId: recordId,
+            remoteId: recordId,
+            table: this.table,
+            workspaceId: wsId,
+            data: newRow,
+            localModifiedAt: nowIso,
+            remoteSyncedAt: null,
+            remoteUpdatedAt: null,
+            syncState: 'pending_insert',
+            isDeleted: Boolean(newRow.is_deleted === true),
+            localTxId: null
+          };
+          envelopesToPut.push(env);
+          queueOps.push({
+            op: 'INSERT',
+            recordId,
+            payload: newRow,
+            previousData: null,
+            baseRemoteSyncedAt: null,
+            workspaceId: wsId
+          });
+        }
       }
-      this.saveItems(items);
+
+      if (!activeTx) {
+        await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+      }
+
       return { data: inserted, error: null };
     };
     return this;
   }
 
   update(payload: any) {
-    this.pendingOp = () => {
+    this.pendingOp = async () => {
       const items = this.getItems();
+      const activeTx = getActiveTransaction();
+      const nowIso = new Date().toISOString();
       let updatedCount = 0;
       const updatedItems: any[] = [];
-      const modified = items.map((item: any) => {
-        let match = true;
-        for (const filter of this.filters) {
-          if (!filter(item)) {
-            match = false;
-            break;
-          }
-        }
-        if (match) {
-          updatedCount++;
-          const updated = { ...item, ...payload };
-          updatedItems.push(updated);
-          enqueueOfflineOp({
-            table: this.table,
-            op: 'UPSERT',
-            recordId: updated.id,
-            payload: updated
-          }).catch(() => {});
-          return updated;
-        }
-        return item;
-      });
-      this.saveItems(modified);
-      return { data: updatedItems, error: null, count: updatedCount };
-    };
-    return this;
-  }
+      const envelopesToPut: StoredRecordEnvelope[] = [];
+      const queueOps: Array<{
+        op: 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE';
+        recordId: string;
+        payload?: Record<string, any>;
+        previousData?: Record<string, any> | null;
+        baseRemoteSyncedAt?: string | null;
+        workspaceId?: string;
+      }> = [];
 
-  upsert(payload: any) {
-    this.pendingOp = () => {
-      const items = this.getItems();
-      const payloads = Array.isArray(payload) ? payload : [payload];
-      const upserted: any[] = [];
-      for (const p of payloads) {
-        const index = items.findIndex((item: any) => item.id === p.id);
-        let itemToSave: any;
-        if (index !== -1) {
-          items[index] = { ...items[index], ...p };
-          itemToSave = items[index];
-          upserted.push(items[index]);
-        } else {
-          itemToSave = {
-            id: p.id || ('loc_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9)),
-            created_at: new Date().toISOString(),
-            ...p
-          };
-          items.push(itemToSave);
-          upserted.push(itemToSave);
-        }
-        enqueueOfflineOp({
-          table: this.table,
-          op: 'UPSERT',
-          recordId: itemToSave.id,
-          payload: itemToSave
-        }).catch(() => {});
-      }
-      this.saveItems(items);
-      return { data: upserted, error: null };
-    };
-    return this;
-  }
-
-  delete() {
-    this.pendingOp = () => {
-      const items = this.getItems();
-      const remaining: any[] = [];
       for (const item of items) {
         let match = true;
         for (const filter of this.filters) {
@@ -737,48 +925,243 @@ class MockBuilder {
             break;
           }
         }
-        if (match) {
-          enqueueOfflineOp({
+        if (!match) continue;
+
+        updatedCount++;
+        const recordId = String(item.id);
+        const existingEnv = getRecordEnvelopeSync(this.table, recordId);
+        const updated = { ...item, ...payload, id: recordId };
+        updatedItems.push(updated);
+        const wsId = extractWorkspaceId(this.table, updated);
+
+        if (activeTx) {
+          stageTransactionMutation({
             table: this.table,
-            op: 'DELETE',
-            recordId: item.id
-          }).catch(() => {});
+            op: 'UPDATE',
+            recordId,
+            payload: updated,
+            isOffline: true,
+            workspaceId: wsId
+          });
         } else {
-          remaining.push(item);
+          const nextSyncState =
+            existingEnv?.syncState === 'pending_insert' ? 'pending_insert' : 'pending_update';
+          const env: StoredRecordEnvelope = {
+            localKey: makeLocalKey(this.table, recordId),
+            localId: recordId,
+            remoteId: existingEnv?.remoteId ?? recordId,
+            table: this.table,
+            workspaceId: wsId,
+            data: updated,
+            localModifiedAt: nowIso,
+            remoteSyncedAt: existingEnv?.remoteSyncedAt ?? null,
+            remoteUpdatedAt: existingEnv?.remoteUpdatedAt ?? null,
+            syncState: nextSyncState,
+            isDeleted: Boolean(updated.is_deleted === true),
+            localTxId: null
+          };
+          envelopesToPut.push(env);
+          queueOps.push({
+            op: nextSyncState === 'pending_insert' ? 'INSERT' : 'UPDATE',
+            recordId,
+            payload: updated,
+            previousData: existingEnv?.data ? { ...existingEnv.data } : { ...item },
+            baseRemoteSyncedAt: existingEnv?.remoteSyncedAt ?? null,
+            workspaceId: wsId
+          });
         }
       }
-      this.saveItems(remaining);
+
+      if (!activeTx) {
+        await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+      }
+
+      return { data: updatedItems, error: null, count: updatedCount };
+    };
+    return this;
+  }
+
+  upsert(payload: any) {
+    this.pendingOp = async () => {
+      const payloads = Array.isArray(payload) ? payload : [payload];
+      const upserted: any[] = [];
+      const activeTx = getActiveTransaction();
+      const nowIso = new Date().toISOString();
+      const envelopesToPut: StoredRecordEnvelope[] = [];
+      const queueOps: Array<{
+        op: 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE';
+        recordId: string;
+        payload?: Record<string, any>;
+        previousData?: Record<string, any> | null;
+        baseRemoteSyncedAt?: string | null;
+        workspaceId?: string;
+      }> = [];
+
+      for (const p of payloads) {
+        const recordId = p?.id ? String(p.id) : generateUuid();
+        const existingEnv = getRecordEnvelopeSync(this.table, recordId);
+        const itemToSave = existingEnv
+          ? { ...existingEnv.data, ...p, id: recordId }
+          : { created_at: nowIso, ...p, id: recordId };
+        upserted.push(itemToSave);
+        const wsId = extractWorkspaceId(this.table, itemToSave);
+
+        if (activeTx) {
+          stageTransactionMutation({
+            table: this.table,
+            op: existingEnv ? 'UPSERT' : 'INSERT',
+            recordId,
+            payload: itemToSave,
+            isOffline: true,
+            workspaceId: wsId
+          });
+        } else {
+          const nextSyncState =
+            !existingEnv || existingEnv.syncState === 'pending_insert'
+              ? 'pending_insert'
+              : 'pending_update';
+          envelopesToPut.push({
+            localKey: makeLocalKey(this.table, recordId),
+            localId: recordId,
+            remoteId: existingEnv?.remoteId ?? recordId,
+            table: this.table,
+            workspaceId: wsId,
+            data: itemToSave,
+            localModifiedAt: nowIso,
+            remoteSyncedAt: existingEnv?.remoteSyncedAt ?? null,
+            remoteUpdatedAt: existingEnv?.remoteUpdatedAt ?? null,
+            syncState: nextSyncState,
+            isDeleted: Boolean(itemToSave.is_deleted === true),
+            localTxId: null
+          });
+          queueOps.push({
+            op: existingEnv ? 'UPSERT' : 'INSERT',
+            recordId,
+            payload: itemToSave,
+            previousData: existingEnv?.data ? { ...existingEnv.data } : null,
+            baseRemoteSyncedAt: existingEnv?.remoteSyncedAt ?? null,
+            workspaceId: wsId
+          });
+        }
+      }
+
+      if (!activeTx) {
+        await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+      }
+
+      return { data: upserted, error: null };
+    };
+    return this;
+  }
+
+  delete() {
+    this.pendingOp = async () => {
+      const items = this.getItems();
+      const activeTx = getActiveTransaction();
+      const nowIso = new Date().toISOString();
+      const envelopesToPut: StoredRecordEnvelope[] = [];
+      const keysToDelete: string[] = [];
+      const queueOps: Array<{
+        op: 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE';
+        recordId: string;
+        payload?: Record<string, any>;
+        previousData?: Record<string, any> | null;
+        baseRemoteSyncedAt?: string | null;
+        workspaceId?: string;
+      }> = [];
+
+      for (const item of items) {
+        let match = true;
+        for (const filter of this.filters) {
+          if (!filter(item)) {
+            match = false;
+            break;
+          }
+        }
+        if (!match) continue;
+
+        const recordId = String(item.id);
+        const localKey = makeLocalKey(this.table, recordId);
+        const existingEnv = getRecordEnvelopeSync(this.table, recordId);
+        const wsId = extractWorkspaceId(this.table, item);
+
+        if (activeTx) {
+          stageTransactionMutation({
+            table: this.table,
+            op: 'DELETE',
+            recordId,
+            isOffline: true,
+            workspaceId: wsId
+          });
+        } else {
+          if (existingEnv?.syncState === 'pending_insert') {
+            keysToDelete.push(localKey);
+          } else {
+            envelopesToPut.push({
+              localKey,
+              localId: recordId,
+              remoteId: existingEnv?.remoteId ?? recordId,
+              table: this.table,
+              workspaceId: wsId,
+              data: { ...item, is_deleted: true },
+              localModifiedAt: nowIso,
+              remoteSyncedAt: existingEnv?.remoteSyncedAt ?? null,
+              remoteUpdatedAt: existingEnv?.remoteUpdatedAt ?? null,
+              syncState: 'pending_delete',
+              isDeleted: true,
+              localTxId: null
+            });
+            queueOps.push({
+              op: 'DELETE',
+              recordId,
+              previousData: existingEnv?.data ? { ...existingEnv.data } : { ...item },
+              baseRemoteSyncedAt: existingEnv?.remoteSyncedAt ?? null,
+              workspaceId: wsId
+            });
+          }
+        }
+      }
+
+      if (!activeTx) {
+        await this.commitStandaloneMutation({ envelopesToPut, keysToDelete, queueOps });
+      }
+
       return { data: null, error: null };
     };
     return this;
   }
 
-  execute() {
+  async execute() {
     if (this.pendingOp) {
-      const res = this.pendingOp();
+      const fn = this.pendingOp;
       this.pendingOp = null;
-      return res;
+      return await fn();
     }
 
     let items = this.getItems();
     for (const filter of this.filters) {
       items = items.filter(filter);
     }
-    if (this.orderByField) {
-      const col = this.orderByField;
-      const asc = this.orderAscending;
+    if (this.orderClauses.length > 0) {
+      const clauses = [...this.orderClauses];
       items.sort((a: any, b: any) => {
-        const valA = a[col];
-        const valB = b[col];
-        if (valA === valB) return 0;
-        if (valA === null || valA === undefined) return 1;
-        if (valB === null || valB === undefined) return -1;
-        if (typeof valA === 'number' && typeof valB === 'number') {
-          return asc ? valA - valB : valB - valA;
+        for (const { column: col, ascending: asc } of clauses) {
+          const valA = a?.[col];
+          const valB = b?.[col];
+          if (valA === valB) continue;
+          if (valA === null || valA === undefined) return 1;
+          if (valB === null || valB === undefined) return -1;
+          if (typeof valA === 'number' && typeof valB === 'number') {
+            const diff = asc ? valA - valB : valB - valA;
+            if (diff !== 0) return diff;
+            continue;
+          }
+          const cmp = asc
+            ? String(valA).localeCompare(String(valB))
+            : String(valB).localeCompare(String(valA));
+          if (cmp !== 0) return cmp;
         }
-        return asc 
-          ? String(valA).localeCompare(String(valB)) 
-          : String(valB).localeCompare(String(valA));
+        return 0;
       });
     }
     const count = items.length;
@@ -993,6 +1376,7 @@ const OFFLINE_CACHEABLE_TABLES = new Set([
   'vendors',
   'stock_items',
   'stock_groups',
+  'stock_godowns',
   'godowns',
   'cashbook',
   'cashbooks',
@@ -1009,6 +1393,8 @@ class ResilientQueryBuilder {
   realQb: any;
   mockQb: MockBuilder;
   table: string;
+  mutationType: 'SELECT' | 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE' = 'SELECT';
+  mutationPayload: any = null;
 
   constructor(table: string) {
     this.table = table;
@@ -1119,33 +1505,171 @@ class ResilientQueryBuilder {
   }
 
   insert(...args: any[]) {
+    this.mutationType = 'INSERT';
+    this.mutationPayload = args[0];
     if (this.realQb?.insert) this.realQb = (this.realQb.insert as any)(...args);
     (this.mockQb.insert as any)(...args);
     return this;
   }
 
   update(...args: any[]) {
+    this.mutationType = 'UPDATE';
+    this.mutationPayload = args[0];
     if (this.realQb?.update) this.realQb = (this.realQb.update as any)(...args);
     (this.mockQb.update as any)(...args);
     return this;
   }
 
   upsert(...args: any[]) {
+    this.mutationType = 'UPSERT';
+    this.mutationPayload = args[0];
     if (this.realQb?.upsert) this.realQb = (this.realQb.upsert as any)(...args);
     (this.mockQb.upsert as any)(...args);
     return this;
   }
 
   delete(...args: any[]) {
+    this.mutationType = 'DELETE';
+    this.mutationPayload = null;
     if (this.realQb?.delete) this.realQb = (this.realQb.delete as any)(...args);
     (this.mockQb.delete as any)(...args);
     return this;
   }
 
-  async execute() {
+  private isOfflineFastPath(): boolean {
     if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine && canFallbackToLocalCache(this.table)) {
+      return true;
+    }
+    return false;
+  }
+
+  private async mirrorOnlineSuccessToIDB(res: any): Promise<void> {
+    if (!OFFLINE_CACHEABLE_TABLES.has(this.table)) return;
+    const activeTx = getActiveTransaction();
+
+    if (this.mutationType === 'SELECT') {
+      autoCacheOnlineResult(this.table, res);
+      return;
+    }
+
+    if (this.mutationType === 'DELETE') {
+      const items = this.mockQb.getItems();
+      const keysToDelete: string[] = [];
+      for (const item of items) {
+        let match = true;
+        for (const f of this.mockQb.filters) {
+          if (!f(item)) {
+            match = false;
+            break;
+          }
+        }
+        if (match && item?.id) {
+          if (activeTx) {
+            stageTransactionMutation({
+              table: this.table,
+              op: 'DELETE',
+              recordId: String(item.id),
+              isOffline: false,
+              workspaceId: extractWorkspaceId(this.table, item)
+            });
+          } else {
+            keysToDelete.push(makeLocalKey(this.table, String(item.id)));
+          }
+        }
+      }
+      if (!activeTx && keysToDelete.length > 0) {
+        await deleteRecordEnvelopesByKeys(keysToDelete);
+      }
+      return;
+    }
+
+    const returnedRows = Array.isArray(res?.data)
+      ? res.data
+      : res?.data && typeof res.data === 'object'
+      ? [res.data]
+      : [];
+
+    if (returnedRows.length > 0) {
+      if (activeTx) {
+        for (const row of returnedRows) {
+          if (row?.id) {
+            stageTransactionMutation({
+              table: this.table,
+              op: this.mutationType === 'INSERT' ? 'INSERT' : this.mutationType === 'UPDATE' ? 'UPDATE' : 'UPSERT',
+              recordId: String(row.id),
+              payload: row,
+              isOffline: false,
+              workspaceId: extractWorkspaceId(this.table, row)
+            });
+          }
+        }
+      } else {
+        await upsertToIDB(this.table as IDBStoreName, returnedRows, 'synced');
+      }
+      return;
+    }
+
+    // Online UPDATE without `.select()` — mirror mutation into cached matching records so IndexedDB stays fresh
+    if (this.mutationType === 'UPDATE' && this.mutationPayload && typeof this.mutationPayload === 'object') {
+      const items = this.mockQb.getItems();
+      const updatedRows: any[] = [];
+      for (const item of items) {
+        let match = true;
+        for (const f of this.mockQb.filters) {
+          if (!f(item)) {
+            match = false;
+            break;
+          }
+        }
+        if (match && item?.id) {
+          const merged = { ...item, ...this.mutationPayload, id: item.id };
+          if (activeTx) {
+            stageTransactionMutation({
+              table: this.table,
+              op: 'UPDATE',
+              recordId: String(item.id),
+              payload: merged,
+              isOffline: false,
+              workspaceId: extractWorkspaceId(this.table, merged)
+            });
+          } else {
+            updatedRows.push(merged);
+          }
+        }
+      }
+      if (!activeTx && updatedRows.length > 0) {
+        await upsertToIDB(this.table as IDBStoreName, updatedRows, 'synced');
+      }
+    } else if ((this.mutationType === 'INSERT' || this.mutationType === 'UPSERT') && this.mutationPayload) {
+      const rows = Array.isArray(this.mutationPayload) ? this.mutationPayload : [this.mutationPayload];
+      const rowsWithId = rows.filter((r: any) => r && r.id);
+      if (rowsWithId.length > 0) {
+        if (activeTx) {
+          for (const r of rowsWithId) {
+            stageTransactionMutation({
+              table: this.table,
+              op: this.mutationType === 'INSERT' ? 'INSERT' : 'UPSERT',
+              recordId: String(r.id),
+              payload: r,
+              isOffline: false,
+              workspaceId: extractWorkspaceId(this.table, r)
+            });
+          }
+        } else {
+          await upsertToIDB(this.table as IDBStoreName, rowsWithId, 'synced');
+        }
+      }
+    }
+  }
+
+  async execute() {
+    if (this.isOfflineFastPath()) {
       await initIndexedDB();
-      return this.mockQb.execute();
+      if (this.mutationType !== 'SELECT') markTransactionOffline();
+      return await this.mockQb.execute();
     }
     try {
       const res = await this.realQb;
@@ -1156,12 +1680,13 @@ class ResilientQueryBuilder {
         }
         if (isNetworkError(res.error) && canFallbackToLocalCache(this.table)) {
           await initIndexedDB();
-          return this.mockQb.execute();
+          if (this.mutationType !== 'SELECT') markTransactionOffline();
+          return await this.mockQb.execute();
         }
         return res;
       }
       if (res && !res.error) {
-        autoCacheOnlineResult(this.table, res);
+        await this.mirrorOnlineSuccessToIDB(res);
       }
       return res;
     } catch (err: any) {
@@ -1171,7 +1696,8 @@ class ResilientQueryBuilder {
       }
       if (isNetworkError(err) && canFallbackToLocalCache(this.table)) {
         await initIndexedDB();
-        return this.mockQb.execute();
+        if (this.mutationType !== 'SELECT') markTransactionOffline();
+        return await this.mockQb.execute();
       }
       return { data: null, error: err };
     }
@@ -1194,8 +1720,9 @@ class ResilientQueryBuilder {
   }
 
   async single() {
-    if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
+    if (this.isOfflineFastPath()) {
       await initIndexedDB();
+      if (this.mutationType !== 'SELECT') markTransactionOffline();
       return await this.mockQb.single();
     }
     try {
@@ -1207,12 +1734,13 @@ class ResilientQueryBuilder {
         }
         if (isNetworkError(res.error) && canFallbackToLocalCache(this.table)) {
           await initIndexedDB();
+          if (this.mutationType !== 'SELECT') markTransactionOffline();
           return await this.mockQb.single();
         }
         return res;
       }
       if (res && !res.error) {
-        autoCacheOnlineResult(this.table, res);
+        await this.mirrorOnlineSuccessToIDB(res);
       }
       return res;
     } catch (err: any) {
@@ -1222,6 +1750,7 @@ class ResilientQueryBuilder {
       }
       if (isNetworkError(err) && canFallbackToLocalCache(this.table)) {
         await initIndexedDB();
+        if (this.mutationType !== 'SELECT') markTransactionOffline();
         return await this.mockQb.single();
       }
       return { data: null, error: err };
@@ -1229,8 +1758,9 @@ class ResilientQueryBuilder {
   }
 
   async maybeSingle() {
-    if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
+    if (this.isOfflineFastPath()) {
       await initIndexedDB();
+      if (this.mutationType !== 'SELECT') markTransactionOffline();
       return await this.mockQb.maybeSingle();
     }
     try {
@@ -1242,12 +1772,13 @@ class ResilientQueryBuilder {
         }
         if (isNetworkError(res.error) && canFallbackToLocalCache(this.table)) {
           await initIndexedDB();
+          if (this.mutationType !== 'SELECT') markTransactionOffline();
           return await this.mockQb.maybeSingle();
         }
         return res;
       }
       if (res && !res.error) {
-        autoCacheOnlineResult(this.table, res);
+        await this.mirrorOnlineSuccessToIDB(res);
       }
       return res;
     } catch (err: any) {
@@ -1257,6 +1788,7 @@ class ResilientQueryBuilder {
       }
       if (isNetworkError(err) && canFallbackToLocalCache(this.table)) {
         await initIndexedDB();
+        if (this.mutationType !== 'SELECT') markTransactionOffline();
         return await this.mockQb.maybeSingle();
       }
       return { data: null, error: err };

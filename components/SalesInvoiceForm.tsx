@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Trash2, Loader2, ChevronDown, UserPlus, UserRoundPen, Undo2, Redo2, ToggleLeft, ToggleRight, Printer, FileText, Lock, Building2, Handshake } from 'lucide-react';
 import { getActiveCompanyId, formatDate, parseDateFromInput, safeSupabaseSave, getSelectedLedgerIds, syncTransactionToCashbook, ensureStockItems, ensureParty, normalizeBill, getAppSettings, formatCurrency, toDisplayValue, READONLY_LEDGERS, fetchStockItemsWithBalance, calculateNextInvoiceNumber, filterActualSalesInvoices, getEffectiveCompanyInfo } from '../utils/helpers';
 import { supabase, getAuthUser } from '../lib/supabase';
+import { runAccountingTransaction } from '../lib/offlineTransaction';
 import Modal from './Modal';
 import PartyForm from './PartyForm';
 import StockForm from './StockForm';
@@ -525,8 +526,22 @@ const SalesInvoiceForm: React.FC<SalesInvoiceFormProps> = ({ initialData, onSubm
           }
       };
       
-      const savedRes = await safeSupabaseSave('sales_invoices', payload, initialData?.id);
-      await ensureStockItems(normalizedLineItems, cid);
+      const savedRes = await runAccountingTransaction(
+        {
+          operationType: initialData?.id ? 'sales_invoice_update' : 'sales_invoice_create',
+          workspaceId: cid,
+          userId: user?.id
+        },
+        async () => {
+          const res = await safeSupabaseSave('sales_invoices', payload, initialData?.id);
+          await ensureStockItems(normalizedLineItems, cid);
+          await ensureParty(trimmedCustomerName, 'customer', cid, resolvedPartyId || undefined);
+          if (payload.status === 'Paid' && res.data) {
+            await syncTransactionToCashbook(res.data[0]);
+          }
+          return res;
+        }
+      );
       if (savedRes.data && savedRes.data[0] && savedRes.data[0].id) {
         try {
           const storageKey = `zenter_synced_invoices_${cid}`;
@@ -538,8 +553,6 @@ const SalesInvoiceForm: React.FC<SalesInvoiceFormProps> = ({ initialData, onSubm
           // ignore
         }
       }
-      await ensureParty(trimmedCustomerName, 'customer', cid, resolvedPartyId || undefined);
-      if (payload.status === 'Paid' && savedRes.data) await syncTransactionToCashbook(savedRes.data[0]);
       clearDraft(draftKey);
       setIsDraftRestored(false);
       window.dispatchEvent(new Event('appSettingsChanged'));
