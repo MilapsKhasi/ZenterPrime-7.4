@@ -1,0 +1,323 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* =========================================
+   01. ZDI CORE FOUNDATION & THEMES (ERP)
+   ========================================= */
+:root, [data-theme="erp"] {
+  --font-family: Ubuntu, "Segoe UI", Arial, sans-serif;
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-base: 14px;
+  --font-md: 16px;
+  --font-lg: 18px;
+  --font-xl: 22px;
+  --font-2xl: 28px;
+  --font-3xl: 36px;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-full: 999px;
+
+  --background: #F8FAFC;
+  --surface: #FFFFFF;
+  --surface-secondary: #F1F5F9;
+  --surface-hover: #F8FAFC;
+
+  --text-primary: #172033;
+  --text-secondary: #64748B;
+  --text-muted: #94A3B8;
+  --text-inverse: #FFFFFF;
+
+  --border: #E2E8F0;
+  --border-strong: #CBD5E1;
+
+  --success: #15803D;
+  --success-bg: #F0FDF4;
+  --warning: #B45309;
+  --warning-bg: #FFFBEB;
+  --danger: #DC2626;
+  --danger-bg: #FEF2F2;
+  --info: #0369A1;
+  --info-bg: #F0F9FF;
+
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, .07);
+  --shadow-lg: 0 10px 24px rgba(15, 23, 42, .09);
+
+  --focus-ring: 0 0 0 3px var(--accent-soft);
+  --transition-fast: 150ms ease;
+  --transition-normal: 220ms ease;
+
+  --control-height-sm: 32px;
+  --control-height: 38px;
+  --control-height-lg: 44px;
+
+  /* ERP Theme Brand */
+  --brand: #4338CA;
+  --brand-dark: #3730A3;
+  --brand-light: #818CF8;
+  --accent: #4338CA;
+  --accent-soft: #E0E7FF;
+  --accent-subtle: #EEF2FF;
+  --brand-gradient: linear-gradient(180deg, #4338ca, #606eff);
+
+  --color-primary: #4338CA;
+  --color-primary-dark: #3730A3;
+  --color-primary-light: #E0E7FF;
+}
+
+[data-theme="invoice"] {
+  --brand: #2563EB;
+  --brand-dark: #1D4ED8;
+  --brand-light: #60A5FA;
+  --accent: #2563EB;
+  --accent-soft: #DBEAFE;
+  --accent-subtle: #EFF6FF;
+  --brand-gradient: linear-gradient(180deg, #2563EB, #60a5fa);
+}
+
+[data-theme="vms"] {
+  --brand: #038EA1;
+  --brand-dark: #067486;
+  --brand-light: #22C5C8;
+  --accent: #038EA1;
+  --accent-soft: #CCFBF1;
+  --accent-subtle: #F0FDFA;
+  --brand-gradient: linear-gradient(180deg, #038EA1, #22C5C8);
+}
+
+.dark {
+  --background: #020617;
+  --surface: #0F172A;
+  --surface-secondary: #1E293B;
+  --surface-hover: #1E293B;
+  --text-primary: #F8FAFC;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
+  --border: #1E293B;
+  --border-strong: #334155;
+}
+
+body {
+  font-family: 'Ubuntu', sans-serif !important;
+  background-color: #F7F8FC;
+  color: #111827;
+  font-size: 13.5px !important;
+  -webkit-font-smoothing: antialiased;
+}
+.dark body {
+  background-color: #020617;
+  color: #f1f5f9;
+}
+*, ::before, ::after {
+  font-family: 'Ubuntu', sans-serif !important;
+  animation-duration: 0.001ms !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.001ms !important;
+  transition-delay: 0s !important;
+}
+/* Allow spinner to spin during async operations */
+.animate-spin {
+  animation: spin 1s linear infinite !important;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+button, input, select, textarea, h1, h2, h3, h4, h5, h6, p, span, div, td, th, pre, code, label, .font-mono, .font-sans, .font-serif {
+  font-family: 'Ubuntu', sans-serif !important;
+}
+
+/* Convert extra bold font styles to medium font weight */
+.font-extrabold, .font-black {
+  font-weight: 500 !important;
+}
+
+/* Liquid Glass Header styling for form headers, modals, and sticky top sections */
+.liquid-glass-header {
+  background: rgba(255, 255, 255, 0.75) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.8) !important;
+  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.04), inset 0 1px 0 0 rgba(255, 255, 255, 0.7) !important;
+}
+
+.dark .liquid-glass-header {
+  background: rgba(15, 23, 42, 0.75) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  border-bottom: 1px solid rgba(30, 41, 59, 0.8) !important;
+  box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.35), inset 0 1px 0 0 rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Liquid Glass Box for inner sticky form action bars */
+.liquid-glass-box {
+  background: rgba(255, 255, 255, 0.75) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  border: 1px solid rgba(226, 232, 240, 0.9) !important;
+  box-shadow: 0 8px 32px -4px rgba(0, 0, 0, 0.06), inset 0 1px 0 0 rgba(255, 255, 255, 0.8) !important;
+}
+
+.dark .liquid-glass-box {
+  background: rgba(15, 23, 42, 0.75) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  border: 1px solid rgba(30, 41, 59, 0.9) !important;
+  box-shadow: 0 8px 32px -4px rgba(0, 0, 0, 0.4), inset 0 1px 0 0 rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Global Minimum Font Size Rule: Enforce at least 13px - 14px */
+.text-\[10px\], .text-\[11px\], .text-\[12px\], .text-xs,
+[class*="text-[10px]"], [class*="text-[11px]"], [class*="text-[12px]"], [class*="text-[9pt]"] {
+  font-size: 13px !important;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 10px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+.electron-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.electron-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.clean-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: white;
+}
+.dark .clean-table {
+  background: #0F172A;
+}
+.clean-table th {
+  background-color: #F8FAFC;
+  color: #64748b;
+  font-weight: 700;
+  font-size: 11px !important;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 14px 24px;
+  border: none;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+}
+.dark .clean-table th {
+  background-color: rgba(30, 41, 59, 0.8);
+  color: #94a3b8;
+  border-color: #334155;
+}
+.clean-table td {
+  padding: 16px 24px;
+  border: none;
+  border-bottom: 1px solid #f1f5f9;
+  color: #334155;
+  font-size: 14px !important;
+}
+.dark .clean-table td {
+  border-color: #1e293b;
+  color: #cbd5e1;
+}
+.clean-table tr:hover td {
+  background-color: #f9f9f9;
+}
+.dark .clean-table tr:hover td {
+  background-color: rgba(30, 41, 59, 0.5);
+}
+
+input, select, textarea {
+  border-radius: 2px !important;
+  font-size: 13.5px !important;
+}
+
+/* Selector Yellow for Table Columns & Selection */
+.selector-yellow,
+.table-column-selector,
+table th.selector-col,
+table td.selector-col {
+  background-color: #FEF3C7 !important;
+  color: #78350F !important;
+  border-color: #FCD34D !important;
+}
+.dark .selector-yellow,
+.dark .table-column-selector,
+.dark table th.selector-col,
+.dark table td.selector-col {
+  background-color: rgba(120, 53, 15, 0.35) !important;
+  color: #FDE68A !important;
+  border-color: rgba(245, 158, 11, 0.4) !important;
+}
+.table-row-selected {
+  background-color: #FEF9C3 !important;
+  color: #78350F !important;
+}
+.dark .table-row-selected {
+  background-color: rgba(120, 53, 15, 0.3) !important;
+  color: #FDE68A !important;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 1cm;
+  }
+  header, aside, .print\:hidden, nav, button {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+  .clean-table {
+    font-size: 11pt !important;
+    border: 1px solid #000 !important;
+  }
+  .clean-table td, .clean-table th {
+    border: 1px solid #000 !important;
+    font-size: 11pt !important;
+  }
+}

@@ -1,0 +1,24 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  isElectron: true,
+  platform: process.platform,
+  getVersion: () => ipcRenderer.invoke('app:version'),
+  isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  onMaximizedChange: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, isMaximized) => callback(Boolean(isMaximized));
+    ipcRenderer.on('window:maximized-changed', listener);
+    return () => ipcRenderer.removeListener('window:maximized-changed', listener);
+  },
+  minimize: () => ipcRenderer.send('window:minimize'),
+  maximize: () => ipcRenderer.send('window:maximize'),
+  close: () => ipcRenderer.send('window:close'),
+  deviceSecurity: {
+    check: (payload) => ipcRenderer.invoke('device-security:check', payload),
+    verifyPin: (payload) => ipcRenderer.invoke('device-security:verify-pin', payload),
+    enrollPin: (payload) => ipcRenderer.invoke('device-security:enroll-pin', payload),
+    list: (payload) => ipcRenderer.invoke('device-security:list', payload),
+    revoke: (payload) => ipcRenderer.invoke('device-security:revoke', payload),
+  },
+});

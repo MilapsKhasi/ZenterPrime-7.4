@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="vms">
+<!-- Select Theme - erp, invoice, vms -->
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ZenterPrime Design Interface</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,100..900;1,100..900&family=Ubuntu:ital,wght@0,300;0,400;0,500;0,700;1,300;1,400;1,500;1,700&display=swap"
+    rel="stylesheet">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,100..900;1,100..900&family=Ubuntu:ital,wght@0,300;0,400;0,500;0,700;1,300;1,400;1,500;1,700&display=swap');
+  </style>
+  <style>
+    /* =========================================
+   01. ZDI CORE FOUNDATION
+========================================= */
+
+    :root {
+      /* Typography */
+      --font-family: Ubuntu, "Segoe UI", Arial, sans-serif;
+
+      --font-xs: 12px;
+      --font-sm: 13px;
+      --font-base: 14px;
+      --font-md: 16px;
+      --font-lg: 18px;
+      --font-xl: 22px;
+      --font-2xl: 28px;
+      --font-3xl: 36px;
+
+      /* Font weights */
+      --weight-regular: 400;
+      --weight-medium: 500;
+      --weight-semibold: 600;
+      --weight-bold: 700;
+
+      /* Spacing */
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 20px;
+      --space-6: 24px;
+      --space-8: 32px;
+      --space-10: 40px;
+      --space-12: 48px;
+      --space-16: 64px;
+
+      /* Radius */
+      --radius-sm: 4px;
+      --radius-md: 6px;
+      --radius-lg: 8px;
+      --radius-xl: 12px;
+      --radius-2xl: 16px;
+      --radius-full: 999px;
+
+      /* Common surfaces */
+      --background: #F8FAFC;
+      --surface: #FFFFFF;
+      --surface-secondary: #F1F5F9;
+      --surface-hover: #F8FAFC;
+
+      /* Text */
+      --text-primary: #172033;
+      --text-secondary: #64748B;
+      --text-muted: #94A3B8;
+      --text-inverse: #FFFFFF;
+
+      /* Borders */
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+
+      /* Semantic colors */
+      --success: #15803D;
+      --success-bg: #F0FDF4;
+
+      --warning: #B45309;
+      --warning-bg: #FFFBEB;
+
+      --danger: #DC2626;
+      --danger-bg: #FEF2F2;
+
+      --info: #0369A1;
+      --info-bg: #F0F9FF;
+
+      /* Shadows */
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, .07);
+      --shadow-lg: 0 10px 24px rgba(15, 23, 42, .09);
+
+      /* Interaction */
+      --focus-ring: 0 0 0 3px var(--accent-soft);
+
+      /* Motion */
+      --transition-fast: 150ms ease;
+      --transition-normal: 220ms ease;
+
+      /* Control sizing */
+      --control-height-sm: 32px;
+      --control-height: 38px;
+      --control-height-lg: 44px;
+    }
+
+
+    /* =========================================
+   02. PRODUCT THEMES
+========================================= */
+
+    /* INVOICE */
+    [data-theme="invoice"] {
+      --brand: #2563EB;
+      --brand-dark: #1D4ED8;
+      --brand-light: #60A5FA;
+
+      --accent: #2563EB;
+      --accent-soft: #DBEAFE;
+      --accent-subtle: #EFF6FF;
+
+      --brand-gradient:
+        linear-gradient(180deg, #2563EB, #60a5fa);
+    }
+
+    /* VMS */
+    [data-theme="vms"] {
+      --brand: #038EA1;
+      --brand-dark: #067486;
+      --brand-light: #22C5C8;
+
+      --accent: #038EA1;
+      --accent-soft: #CCFBF1;
+      --accent-subtle: #F0FDFA;
+
+      --brand-gradient:
+        linear-gradient(180deg, #038EA1, #22C5C8);
+    }
+
+    /* ERP */
+    [data-theme="erp"] {
+      --brand: #4338CA;
+      --brand-dark: #3730A3;
+      --brand-light: #818CF8;
+
+      --accent: #4338CA;
+      --accent-soft: #E0E7FF;
+      --accent-subtle: #EEF2FF;
+
+      --brand-gradient:
+        linear-gradient(180deg, #4338ca, #606eff);
+    }
+
+
+    /* =========================================
+   03. RESET & BASE
+========================================= */
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-family);
+      font-size: var(--font-base);
+      font-weight: var(--weight-regular);
+      line-height: 1.5;
+      background: var(--background);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      font-weight: var(--weight-regular);
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    a {
+      color: var(--brand);
+      text-decoration: none;
+    }
+
+    ::selection {
+      background: var(--accent-soft);
+      color: var(--brand-dark);
+    }
+
+    :focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+
+
+    /* =========================================
+   04. TYPOGRAPHY
+========================================= */
+
+    .zdi-heading-1 {
+      font-size: var(--font-3xl);
+      font-weight: var(--weight-bold);
+      line-height: 1.2;
+      letter-spacing: -1px;
+    }
+
+    .zdi-heading-2 {
+      font-size: var(--font-2xl);
+      font-weight: var(--weight-semibold);
+      line-height: 1.3;
+      letter-spacing: -.5px;
+    }
+
+    .zdi-heading-3 {
+      font-size: var(--font-xl);
+      font-weight: var(--weight-semibold);
+      line-height: 1.4;
+    }
+
+    .zdi-title {
+      font-size: var(--font-lg);
+      font-weight: var(--weight-semibold);
+    }
+
+    .zdi-body {
+      font-size: var(--font-base);
+      font-weight: var(--weight-regular);
+    }
+
+    .zdi-caption {
+      font-size: var(--font-sm);
+      color: var(--text-secondary);
+    }
+
+    .zdi-overline {
+      font-size: var(--font-xs);
+      font-weight: var(--weight-semibold);
+      letter-spacing: .7px;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+
+    /* =========================================
+   05. LAYOUT
+========================================= */
+
+    .zdi-container {
+      width: min(1200px, calc(100% - 48px));
+      margin: auto;
+    }
+
+    .zdi-section {
+      padding: var(--space-8);
+    }
+
+    .zdi-stack {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-4);
+    }
+
+    .zdi-row {
+      display: flex;
+      align-items: center;
+      gap: var(--space-3);
+    }
+
+    .zdi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-4);
+    }
+
+
+    /* =========================================
+   06. SURFACES & CARDS
+========================================= */
+
+    .zdi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: var(--space-6);
+      box-shadow: var(--shadow-sm);
+      transition: border-color var(--transition-normal),
+        box-shadow var(--transition-normal);
+    }
+
+    .zdi-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-md);
+    }
+
+    .zdi-card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: var(--space-3);
+      margin-bottom: var(--space-5);
+    }
+
+    .zdi-panel {
+      background: var(--surface-secondary);
+      border-radius: var(--radius-lg);
+      padding: var(--space-4);
+    }
+
+
+    /* =========================================
+   07. BUTTON SYSTEM
+========================================= */
+
+    .zdi-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+
+      min-height: var(--control-height);
+      padding: 0 16px;
+
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+
+      font-size: var(--font-sm);
+      font-weight: var(--weight-semibold);
+
+      transition: all var(--transition-fast);
+    }
+
+    .zdi-btn:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+
+    .zdi-btn-primary {
+      background: var(--brand);
+      color: white;
+    }
+
+    .zdi-btn-primary:hover:not(:disabled) {
+      background: var(--brand-dark);
+    }
+
+    .zdi-btn-secondary {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text-primary);
+    }
+
+    .zdi-btn-secondary:hover {
+      background: var(--surface-secondary);
+      border-color: var(--border-strong);
+    }
+
+    .zdi-btn-soft {
+      background: var(--accent-subtle);
+      color: var(--brand);
+    }
+
+    .zdi-btn-soft:hover {
+      background: var(--accent-soft);
+    }
+
+    .zdi-btn-ghost {
+      background: transparent;
+      color: var(--text-secondary);
+    }
+
+    .zdi-btn-ghost:hover {
+      background: var(--surface-secondary);
+      color: var(--text-primary);
+    }
+
+    .zdi-btn-danger {
+      background: var(--danger);
+      color: white;
+    }
+
+    .zdi-btn-sm {
+      min-height: var(--control-height-sm);
+      padding: 0 12px;
+      font-size: var(--font-xs);
+    }
+
+    .zdi-btn-lg {
+      min-height: var(--control-height-lg);
+      padding: 0 20px;
+      font-size: var(--font-base);
+    }
+
+
+    /* =========================================
+   08. INPUT SYSTEM
+========================================= */
+
+    .zdi-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .zdi-label {
+      font-size: var(--font-sm);
+      font-weight: var(--weight-medium);
+      color: var(--text-primary);
+    }
+
+    .zdi-input,
+    .zdi-select,
+    .zdi-textarea {
+      width: 100%;
+      min-height: var(--control-height);
+      padding: 0 12px;
+
+      background: var(--surface);
+      color: var(--text-primary);
+
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+
+      outline: none;
+      transition: border-color var(--transition-fast),
+        box-shadow var(--transition-fast);
+    }
+
+    .zdi-input::placeholder,
+    .zdi-textarea::placeholder {
+      color: var(--text-muted);
+    }
+
+    .zdi-input:hover,
+    .zdi-select:hover,
+    .zdi-textarea:hover {
+      border-color: var(--text-muted);
+    }
+
+    .zdi-input:focus,
+    .zdi-select:focus,
+    .zdi-textarea:focus {
+      border-color: var(--brand);
+      box-shadow: var(--focus-ring);
+    }
+
+    .zdi-input:disabled,
+    .zdi-select:disabled {
+      background: var(--surface-secondary);
+      cursor: not-allowed;
+    }
+
+    .zdi-textarea {
+      min-height: 100px;
+      padding: 10px 12px;
+      resize: vertical;
+    }
+
+
+    /* =========================================
+   09. BADGES & STATUS
+========================================= */
+
+    .zdi-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+
+      border-radius: var(--radius-sm);
+
+      font-size: var(--font-xs);
+      font-weight: var(--weight-semibold);
+    }
+
+    .zdi-badge-brand {
+      background: var(--accent-soft);
+      color: var(--brand-dark);
+    }
+
+    .zdi-badge-success {
+      background: var(--success-bg);
+      color: var(--success);
+    }
+
+    .zdi-badge-warning {
+      background: var(--warning-bg);
+      color: var(--warning);
+    }
+
+    .zdi-badge-danger {
+      background: var(--danger-bg);
+      color: var(--danger);
+    }
+
+    .zdi-badge-neutral {
+      background: var(--surface-secondary);
+      color: var(--text-secondary);
+    }
+
+
+    /* =========================================
+   10. ALERT SYSTEM
+========================================= */
+
+    .zdi-alert {
+      padding: 12px 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      font-size: var(--font-sm);
+    }
+
+    .zdi-alert-info {
+      background: var(--info-bg);
+      border-color: #BAE6FD;
+      color: var(--info);
+    }
+
+    .zdi-alert-success {
+      background: var(--success-bg);
+      border-color: #BBF7D0;
+      color: var(--success);
+    }
+
+    .zdi-alert-warning {
+      background: var(--warning-bg);
+      border-color: #FDE68A;
+      color: var(--warning);
+    }
+
+    .zdi-alert-danger {
+      background: var(--danger-bg);
+      border-color: #FECACA;
+      color: var(--danger);
+    }
+
+
+    /* =========================================
+   11. NAVIGATION
+========================================= */
+
+    .zdi-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px;
+
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+    }
+
+    .zdi-nav-item {
+      display: inline-flex;
+      align-items: center;
+      padding: 9px 13px;
+      border-radius: var(--radius-md);
+
+      font-size: var(--font-sm);
+      font-weight: var(--weight-medium);
+      color: var(--text-secondary);
+      transition: all var(--transition-fast);
+    }
+
+    .zdi-nav-item:hover {
+      background: var(--surface-secondary);
+      color: var(--text-primary);
+    }
+
+    .zdi-nav-item.active {
+      background: var(--accent-subtle);
+      color: var(--brand);
+      font-weight: var(--weight-semibold);
+    }
+
+
+    /* =========================================
+   12. TABLE SYSTEM
+========================================= */
+
+    .zdi-table-wrapper {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+
+    .zdi-table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+    }
+
+    .zdi-table th {
+      padding: 12px 16px;
+      background: var(--surface-secondary);
+      color: var(--text-secondary);
+
+      font-size: var(--font-xs);
+      font-weight: var(--weight-semibold);
+      letter-spacing: .3px;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .zdi-table td {
+      padding: 14px 16px;
+      border-top: 1px solid var(--border);
+      font-size: var(--font-sm);
+    }
+
+    .zdi-table tbody tr:hover {
+      background: var(--surface-hover);
+    }
+
+    .zdi-table .numeric {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+
+    /* =========================================
+   13. AVATAR
+========================================= */
+
+    .zdi-avatar {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+
+      width: 38px;
+      height: 38px;
+      border-radius: var(--radius-full);
+
+      background: var(--accent-soft);
+      color: var(--brand);
+      font-weight: var(--weight-semibold);
+      font-size: var(--font-sm);
+    }
+
+    .zdi-avatar-sm {
+      width: 30px;
+      height: 30px;
+      font-size: var(--font-xs);
+    }
+
+    .zdi-avatar-lg {
+      width: 48px;
+      height: 48px;
+      font-size: var(--font-md);
+    }
+
+
+    /* =========================================
+   14. CHECKBOX & SWITCH
+========================================= */
+
+    .zdi-checkbox {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--brand);
+      cursor: pointer;
+    }
+
+    .zdi-switch {
+      appearance: none;
+      width: 38px;
+      height: 21px;
+
+      background: var(--border-strong);
+      border-radius: var(--radius-full);
+
+      position: relative;
+      cursor: pointer;
+      transition: background var(--transition-fast);
+    }
+
+    .zdi-switch::after {
+      content: "";
+      position: absolute;
+      width: 15px;
+      height: 15px;
+      top: 3px;
+      left: 3px;
+
+      background: white;
+      border-radius: 50%;
+      transition: transform var(--transition-fast);
+    }
+
+    .zdi-switch:checked {
+      background: var(--brand);
+    }
+
+    .zdi-switch:checked::after {
+      transform: translateX(17px);
+    }
+
+
+    /* =========================================
+   15. DIVIDERS & PROGRESS
+========================================= */
+
+    .zdi-divider {
+      width: 100%;
+      height: 1px;
+      background: var(--border);
+      border: none;
+      margin: var(--space-4) 0;
+    }
+
+    .zdi-progress {
+      width: 100%;
+      height: 7px;
+      background: var(--surface-secondary);
+      border-radius: var(--radius-full);
+      overflow: hidden;
+    }
+
+    .zdi-progress-bar {
+      height: 100%;
+      background: var(--brand);
+      border-radius: inherit;
+      transition: width var(--transition-normal);
+    }
+
+
+    /* =========================================
+   16. LOGO & BRANDING
+========================================= */
+
+    .zdi-brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+
+      width: 52px;
+      height: 52px;
+      border-radius: var(--radius-xl);
+
+      background: var(--brand-gradient);
+      color: white;
+
+      font-size: var(--font-xl);
+      font-weight: var(--weight-bold);
+      box-shadow: var(--shadow-md);
+    }
+
+    .zdi-gradient-text {
+      background: var(--brand-gradient);
+      background-clip: text;
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+
+
+    /* =========================================
+   17. UTILITIES
+========================================= */
+
+    .zdi-text-primary {
+      color: var(--text-primary);
+    }
+
+    .zdi-text-secondary {
+      color: var(--text-secondary);
+    }
+
+    .zdi-text-brand {
+      color: var(--brand);
+    }
+
+    .zdi-text-success {
+      color: var(--success);
+    }
+
+    .zdi-text-danger {
+      color: var(--danger);
+    }
+
+    .zdi-bg-brand {
+      background: var(--accent-subtle);
+    }
+
+    .zdi-shadow {
+      box-shadow: var(--shadow-md);
+    }
+
+    .zdi-rounded {
+      border-radius: var(--radius-lg);
+    }
+
+    .zdi-rounded-full {
+      border-radius: var(--radius-full);
+    }
+
+    .zdi-w-full {
+      width: 100%;
+    }
+
+
+    /* =========================================
+   18. RESPONSIVE BEHAVIOUR
+========================================= */
+
+    @media (max-width: 768px) {
+      .zdi-container {
+        width: calc(100% - 28px);
+      }
+
+      .zdi-section {
+        padding: var(--space-4);
+      }
+
+      .zdi-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .zdi-heading-1 {
+        font-size: var(--font-2xl);
+      }
+
+      .zdi-heading-2 {
+        font-size: var(--font-xl);
+      }
+
+      .zdi-card {
+        padding: var(--space-4);
+      }
+
+      .zdi-nav {
+        overflow-x: auto;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+        transition-duration: .01ms !important;
+        animation-duration: .01ms !important;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <main class="zdi-container zdi-section">
+
+    <!-- BRAND HEADER -->
+    <header class="zdi-card">
+      <div class="zdi-row">
+        <div class="zdi-brand-mark">Z</div>
+        <div>
+          <div class="zdi-title">ZenterPrime Design Interface</div>
+          <div class="zdi-caption">Interface Design System for ZenterPrime products</div>
+        </div>
+      </div>
+    </header>
+
+    <br>
+
+    <!-- TYPOGRAPHY -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Typography</span>
+      <h1 class="zdi-heading-1">Heading One</h1>
+      <h2 class="zdi-heading-2">Heading Two</h2>
+      <h3 class="zdi-heading-3">Heading Three</h3>
+      <div class="zdi-title">Component Title</div>
+      <p class="zdi-body">This is standard body text for everyday interface content.</p>
+      <span class="zdi-caption">Secondary information and descriptions.</span>
+    </section>
+
+    <br>
+
+    <!-- BUTTONS -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Buttons</span>
+      <div class="zdi-row">
+        <button class="zdi-btn zdi-btn-primary">Primary Action</button>
+        <button class="zdi-btn zdi-btn-secondary">Secondary</button>
+      </div>
+      <div class="zdi-row">
+        <button class="zdi-btn zdi-btn-soft">Soft Button</button>
+        <button class="zdi-btn zdi-btn-ghost">Ghost Button</button>
+        <button class="zdi-btn zdi-btn-danger">Delete</button>
+      </div>
+      <div class="zdi-row">
+        <button class="zdi-btn zdi-btn-primary zdi-btn-sm">Small</button>
+        <button class="zdi-btn zdi-btn-primary">Normal</button>
+        <button class="zdi-btn zdi-btn-primary zdi-btn-lg">Large</button>
+      </div>
+    </section>
+
+    <br>
+
+    <!-- INPUTS -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Form Controls</span>
+
+      <div class="zdi-field">
+        <label class="zdi-label">Business Name</label>
+        <input class="zdi-input" placeholder="Enter business name">
+      </div>
+
+      <div class="zdi-field">
+        <label class="zdi-label">Category</label>
+        <select class="zdi-select">
+          <option>Select category</option>
+          <option>Business</option>
+          <option>Personal</option>
+        </select>
+      </div>
+
+      <div class="zdi-field">
+        <label class="zdi-label">Description</label>
+        <textarea class="zdi-textarea" placeholder="Enter description"></textarea>
+      </div>
+    </section>
+
+    <br>
+
+    <!-- BADGES -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Status Badges</span>
+      <div class="zdi-row">
+        <span class="zdi-badge zdi-badge-brand">Primary</span>
+        <span class="zdi-badge zdi-badge-success">Success</span>
+        <span class="zdi-badge zdi-badge-warning">Pending</span>
+        <span class="zdi-badge zdi-badge-danger">Failed</span>
+        <span class="zdi-badge zdi-badge-neutral">Inactive</span>
+      </div>
+    </section>
+
+    <br>
+
+    <!-- ALERTS -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Alerts</span>
+      <div class="zdi-alert zdi-alert-info">Information message.</div>
+      <div class="zdi-alert zdi-alert-success">Operation completed successfully.</div>
+      <div class="zdi-alert zdi-alert-warning">Please review this information.</div>
+      <div class="zdi-alert zdi-alert-danger">Something went wrong.</div>
+    </section>
+
+    <br>
+
+    <!-- NAVIGATION -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Navigation</span>
+      <nav class="zdi-nav">
+        <a href="#" class="zdi-nav-item active">Overview</a>
+        <a href="#" class="zdi-nav-item">Reports</a>
+        <a href="#" class="zdi-nav-item">Settings</a>
+      </nav>
+    </section>
+
+    <br>
+
+    <!-- TABLE -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Data Table</span>
+      <div class="zdi-table-wrapper">
+        <table class="zdi-table">
+          <thead>
+            <tr>
+              <th>Customer</th>
+              <th>Status</th>
+              <th class="numeric">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>ABC Enterprises</td>
+              <td><span class="zdi-badge zdi-badge-success">Paid</span></td>
+              <td class="numeric">₹12,500</td>
+            </tr>
+            <tr>
+              <td>XYZ Traders</td>
+              <td><span class="zdi-badge zdi-badge-warning">Pending</span></td>
+              <td class="numeric">₹8,200</td>
+            </tr>
+            <tr>
+              <td>Global Stores</td>
+              <td><span class="zdi-badge zdi-badge-danger">Overdue</span></td>
+              <td class="numeric">₹4,500</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <br>
+
+    <!-- OTHER COMPONENTS -->
+    <section class="zdi-card zdi-stack">
+      <span class="zdi-overline">Additional Components</span>
+
+      <div class="zdi-row">
+        <div class="zdi-avatar">ZP</div>
+        <div class="zdi-avatar zdi-avatar-sm">AB</div>
+        <div class="zdi-avatar zdi-avatar-lg">XY</div>
+      </div>
+
+      <hr class="zdi-divider">
+
+      <div class="zdi-row">
+        <input type="checkbox" class="zdi-checkbox" checked>
+        <span class="zdi-caption">Checkbox</span>
+        <input type="checkbox" class="zdi-switch" checked>
+        <span class="zdi-caption">Switch</span>
+      </div>
+
+      <div class="zdi-stack">
+        <div class="zdi-row" style="justify-content:space-between">
+          <span class="zdi-label">Storage Usage</span>
+          <span class="zdi-caption">70%</span>
+        </div>
+        <div class="zdi-progress">
+          <div class="zdi-progress-bar" style="width:70%"></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+</body>
+
+</html>
