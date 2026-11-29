@@ -501,23 +501,71 @@ function normalizeAllowedSupabaseOrigin(rawUrl) {
   }
 }
 
+function cleanSupabaseKey(rawKey) {
+  if (typeof rawKey !== 'string') return '';
+  let cleaned = rawKey.trim().replace(/^['"]|['"]$/g, '').trim();
+  if (cleaned.toLowerCase().startsWith('bearer ')) {
+    cleaned = cleaned.slice(7).trim();
+  }
+  return cleaned.replace(/\s+/g, '');
+}
+
+function isValidSupabaseClientKeyForOrigin(key, origin) {
+  if (!key || key.length < 24 || key.startsWith('http') || key.startsWith('sb_secret_')) {
+    return false;
+  }
+  if (key.startsWith('sb_publishable_')) {
+    return key.length >= 28;
+  }
+  const parts = key.split('.');
+  if (parts.length !== 3 || parts.some((p) => p.length < 8)) {
+    return false;
+  }
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+    if (!payload || typeof payload !== 'object' || payload.role === 'service_role') {
+      return false;
+    }
+    if (typeof payload.iss === 'string' && !payload.iss.toLowerCase().includes('supabase')) {
+      return false;
+    }
+    const hostMatch = new URL(origin).hostname.match(/^([a-z0-9-]+)\.supabase\.co$/i);
+    const expectedRef = hostMatch ? hostMatch[1].toLowerCase() : null;
+    if (expectedRef && typeof payload.ref === 'string' && payload.ref.toLowerCase() !== expectedRef) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveSupabaseConfig(payload) {
   const envUrl = normalizeAllowedSupabaseOrigin(process.env.VITE_SUPABASE_URL || '');
-  const envKey = typeof process.env.VITE_SUPABASE_ANON_KEY === 'string'
-    ? process.env.VITE_SUPABASE_ANON_KEY.trim().replace(/^['"]|['"]$/g, '')
-    : '';
+  const envKey = cleanSupabaseKey(process.env.VITE_SUPABASE_ANON_KEY || '');
 
   const payloadUrl = normalizeAllowedSupabaseOrigin(payload && payload.supabaseUrl);
-  const payloadKey = payload && typeof payload.supabaseAnonKey === 'string'
-    ? payload.supabaseAnonKey.trim().replace(/^['"]|['"]$/g, '')
-    : '';
+  const payloadKey = cleanSupabaseKey(payload && payload.supabaseAnonKey);
 
   const origin = envUrl || payloadUrl;
-  const anonKey = (envKey && !envKey.startsWith('http'))
-    ? envKey
-    : (payloadKey && !payloadKey.startsWith('http') ? payloadKey : '');
+  if (!origin) {
+    return null;
+  }
 
-  if (!origin || !anonKey) {
+  let anonKey = '';
+  if (envKey && isValidSupabaseClientKeyForOrigin(envKey, origin)) {
+    anonKey = envKey;
+  } else if (payloadKey && isValidSupabaseClientKeyForOrigin(payloadKey, origin)) {
+    anonKey = payloadKey;
+  } else if (payloadKey && !payloadKey.startsWith('http')) {
+    anonKey = payloadKey;
+  } else if (envKey && !envKey.startsWith('http')) {
+    anonKey = envKey;
+  }
+
+  if (!anonKey) {
     return null;
   }
   return { origin, anonKey };

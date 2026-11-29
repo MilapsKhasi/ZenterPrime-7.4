@@ -11,39 +11,16 @@ import {
 } from './idb';
 import { enqueueOfflineOp } from './syncEngine';
 
+import { resolveSupabaseClientConfig } from './supabaseConfig';
+
 if (typeof window !== 'undefined') {
   initIndexedDB().catch((err) => console.warn('[IndexedDB] Init warning:', err));
 }
 
-const DEFAULT_SUPABASE_URL = 'https://blbaolnlzohguwqiyflg.supabase.co';
-const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJsYmFvbG5sem9oZ3V3cWl5ZmxnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgxMjY2ODgsImV4cCI6MjA4MzcwMjY4OH0.nGCG_M3-m2hNnP8Nu0aftZ1Ug0OheU5GmbGNr-Iwxxg';
-
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-const rawEnvUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/^['"]|['"]$/g, '');
-const rawEnvKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim().replace(/^['"]|['"]$/g, '');
-
-let finalUrl = DEFAULT_SUPABASE_URL;
-let supabaseAnonKey = DEFAULT_SUPABASE_ANON_KEY;
-
-if (isValidHttpUrl(rawEnvUrl) && rawEnvKey && !isValidHttpUrl(rawEnvKey)) {
-  finalUrl = rawEnvUrl;
-  supabaseAnonKey = rawEnvKey;
-} else if (!isValidHttpUrl(rawEnvUrl) && isValidHttpUrl(rawEnvKey)) {
-  console.warn('[Supabase] Detected swapped VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY; normalizing automatically.');
-  finalUrl = rawEnvKey;
-  supabaseAnonKey = rawEnvUrl || DEFAULT_SUPABASE_ANON_KEY;
-} else {
-  if (isValidHttpUrl(rawEnvUrl)) finalUrl = rawEnvUrl;
-  if (rawEnvKey && !isValidHttpUrl(rawEnvKey)) supabaseAnonKey = rawEnvKey;
-}
+const { url: finalUrl, anonKey: supabaseAnonKey } = resolveSupabaseClientConfig(
+  import.meta.env.VITE_SUPABASE_URL,
+  import.meta.env.VITE_SUPABASE_ANON_KEY
+);
 
 export const SUPABASE_URL = finalUrl;
 export const SUPABASE_ANON_KEY = supabaseAnonKey;

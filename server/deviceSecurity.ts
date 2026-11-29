@@ -7,7 +7,7 @@ import {
   UserPinRecord, 
   RegisteredDeviceRecord, 
   RateLimitRecord 
-} from './store';
+} from './store.js';
 
 const scryptAsync = promisify(crypto.scrypt) as (
   password: string | Buffer,
