@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { 
   Building2, Percent, Sun, ShieldCheck, Cpu, HardDrive, Trash2, AlertTriangle, 
   Save, Loader2, Lock, CheckCircle2, RefreshCw, Download, FolderSymlink, 
-  Zap, Database, RotateCcw, Trash, Server, Laptop, Moon, ExternalLink, Shield
+  Zap, Database, RotateCcw, Trash, Server, Laptop, Moon, ExternalLink, Shield,
+  KeyRound, Monitor, ArrowRightLeft, AlertCircle, WifiOff, XCircle
 } from 'lucide-react';
 import { 
   getActiveCompanyId, safeSupabaseSave, getAppSettings, formatDate, 
@@ -20,6 +21,13 @@ import { useCompany } from '../context/CompanyContext';
 import { listUserDevices, revokeUserDevice, RegisteredDeviceItem } from '../lib/deviceAuth';
 import { createFullWorkspaceBackup, downloadBackupPackage } from '../utils/backupRestoreHelper';
 import { BackupRestoreModal } from '../components/BackupRestoreModal';
+import {
+  PLAN_CATALOG,
+  ENTITLEMENT_LABELS,
+  formatLifecycleStateLabel,
+  isActivePaidLifecycleState,
+  type EntitlementKey
+} from '../lib/licensing';
 
 interface SettingsProps {
   onClose?: () => void;
@@ -29,7 +37,23 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const navigate = useNavigate();
   const cid = getActiveCompanyId();
   const { activeCompany } = useCompany();
-  const { licenseType, isBackendActive } = useLicense();
+  const {
+    plan,
+    lifecycleState,
+    billingCycle,
+    expiresAt,
+    daysRemaining,
+    licenseKeyMasked,
+    accountEmail,
+    hasEntitlement,
+    beacon,
+    offlineFallback,
+    offlineValidation,
+    loading: licenseLoading,
+    activateLicense,
+    transferLicenseToThisDevice,
+    refreshLicense
+  } = useLicense();
 
   const handleClose = () => {
     if (onClose) onClose();
@@ -84,7 +108,11 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   // License State
   const [licenseKeyInput, setLicenseKeyInput] = useState('');
-  const [licenseId, setLicenseId] = useState('26401');
+  const [activatingLicense, setActivatingLicense] = useState(false);
+  const [transferringBeacon, setTransferringBeacon] = useState(false);
+  const [refreshingLicense, setRefreshingLicense] = useState(false);
+  const [licenseActionMsg, setLicenseActionMsg] = useState<string | null>(null);
+  const [licenseActionError, setLicenseActionError] = useState<string | null>(null);
 
   // Updates State
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -227,26 +255,6 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         type: settings.gstType || 'CGST - SGST'
       });
 
-      const user = await getAuthUser();
-      const userId = user?.id;
-
-      // Calculate License ID
-      let companiesQuery = supabase
-        .from('companies')
-        .select('id, created_at')
-        .eq('is_deleted', false);
-      if (userId && userId !== 'local-user-1') {
-        companiesQuery = companiesQuery.or(`created_by.eq.${userId},user_id.eq.${userId}`);
-      }
-      const { data: allCompanies } = await companiesQuery.order('created_at', { ascending: true });
-
-      if (allCompanies) {
-        const index = allCompanies.findIndex((c: any) => c.id === cid);
-        if (index !== -1) {
-          setLicenseId(`${26401 + index}`);
-        }
-      }
-
       await fetchRecycleData();
       await loadBackups();
     } catch (err) {
@@ -292,21 +300,25 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         supabase.from('stock_items').select('id, name').eq('is_deleted', true).eq('company_id', cid),
         supabase.from('cashbooks').select('id, date').eq('is_deleted', true).eq('company_id', cid),
         supabase.from('duties_taxes').select('id, name').eq('is_deleted', true).eq('company_id', cid),
-        supabase.from('customers').select('id, name, party_type, is_customer').eq('is_deleted', true).eq('company_id', cid)
+        supabase.from('customers').select('id, name, party_type, is_customer').eq('is_deleted', true).eq('company_id', cid),
+        supabase.from('purchase_orders').select('id, order_number, supplier_name, date').eq('is_deleted', true).eq('company_id', cid),
+        supabase.from('delivery_challans').select('id, challan_number, customer_name, date').eq('is_deleted', true).eq('company_id', cid)
       ];
 
       const results = await Promise.all(queries) as any[];
       const allItems: any[] = [];
       
-      results[0].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Workspace', label: i.name, table: 'companies' }));
-      results[1].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Workspace', label: i.name, table: 'companies' }));
-      results[2].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Sales Invoices', label: `${i.invoice_number} (${i.customer_name})`, table: 'sales_invoices' }));
-      results[3].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Purchase Bills', label: `${i.bill_number} (${i.vendor_name})`, table: 'purchase_bills' }));
-      results[4].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Vendors', label: i.name, table: 'vendors' }));
-      results[5].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Stock Master', label: i.name, table: 'stock_items' }));
-      results[6].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Cashbook', label: `Statement ${i.date}`, table: 'cashbooks' }));
-      results[7].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Additional Charges', label: i.name, table: 'duties_taxes' }));
-      results[8].data?.forEach((i: any) => allItems.push({ ...i, origin: 'Customers', label: i.name, table: 'customers' }));
+      results[0]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Workspace', label: i.name, table: 'companies' }));
+      results[1]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Workspace', label: i.name, table: 'companies' }));
+      results[2]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Sales Invoices', label: `${i.invoice_number} (${i.customer_name})`, table: 'sales_invoices' }));
+      results[3]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Purchase Bills', label: `${i.bill_number} (${i.vendor_name})`, table: 'purchase_bills' }));
+      results[4]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Vendors', label: i.name, table: 'vendors' }));
+      results[5]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Stock Master', label: i.name, table: 'stock_items' }));
+      results[6]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Cashbook', label: `Statement ${i.date}`, table: 'cashbooks' }));
+      results[7]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Additional Charges', label: i.name, table: 'duties_taxes' }));
+      results[8]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Customers', label: i.name, table: 'customers' }));
+      results[9]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Purchase Orders', label: `${i.order_number} (${i.supplier_name})`, table: 'purchase_orders' }));
+      results[10]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Delivery Challans', label: `${i.challan_number} (${i.customer_name})`, table: 'delivery_challans' }));
 
       setDeletedItems(allItems);
     } catch (err) {
@@ -323,6 +335,19 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         async () => {
           const { error } = await supabase.from(item.table).update({ is_deleted: false }).eq('id', item.id);
           if (error) throw error;
+          if (item.table === 'purchase_orders' && cid) {
+            try {
+              const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]');
+              if (Array.isArray(local) && local.length > 0) {
+                const updated = local.map((row: any) =>
+                  String(row.id) === String(item.id) ? { ...row, is_deleted: false } : row
+                );
+                localStorage.setItem(`purchase_orders_${cid}`, JSON.stringify(updated));
+              }
+            } catch {
+              // ignore storage error
+            }
+          }
         }
       );
       await fetchRecycleData();
@@ -428,7 +453,65 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   };
 
   const filteredDeleted = deletedItems.filter(item => recycleTab === 'All' || item.origin === recycleTab);
-  const isProf = licenseType === 'advanced' || localStorage.getItem('zenter_edition') === 'professional';
+  const isPaidActive = isActivePaidLifecycleState(lifecycleState);
+  const isProf = plan === 'professional' && isPaidActive;
+
+  const handleActivateLicenseKey = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setLicenseActionMsg(null);
+    setLicenseActionError(null);
+    const trimmed = licenseKeyInput.trim();
+    if (!trimmed) {
+      setLicenseActionError('Please enter the license activation key generated on the ZenterPrime website.');
+      return;
+    }
+    setActivatingLicense(true);
+    try {
+      const res = await activateLicense(trimmed);
+      if (res.success) {
+        setLicenseKeyInput('');
+        setLicenseActionMsg('License verified and linked to your ZenterPrime account.');
+      } else {
+        setLicenseActionError(res.error || 'Could not activate this license key.');
+      }
+    } catch (err: any) {
+      setLicenseActionError(err?.message || 'License activation failed.');
+    } finally {
+      setActivatingLicense(false);
+    }
+  };
+
+  const handleTransferBeaconSeat = async (releaseDeviceId?: string) => {
+    setLicenseActionMsg(null);
+    setLicenseActionError(null);
+    setTransferringBeacon(true);
+    try {
+      const res = await transferLicenseToThisDevice(releaseDeviceId);
+      if (res.success) {
+        setLicenseActionMsg('License Beacon seat transferred to this PC.');
+      } else {
+        setLicenseActionError(res.error || 'Failed to transfer License Beacon seat.');
+      }
+    } catch (err: any) {
+      setLicenseActionError(err?.message || 'License Beacon transfer failed.');
+    } finally {
+      setTransferringBeacon(false);
+    }
+  };
+
+  const handleRefreshLicenseState = async () => {
+    setLicenseActionMsg(null);
+    setLicenseActionError(null);
+    setRefreshingLicense(true);
+    try {
+      await refreshLicense();
+      setLicenseActionMsg('License status synchronized with ZenterPrime backend.');
+    } catch (err: any) {
+      setLicenseActionError(err?.message || 'Could not refresh license status.');
+    } finally {
+      setRefreshingLicense(false);
+    }
+  };
 
   if (loading) return <div className="py-40 text-center"><Loader2 className="w-8 h-8 animate-spin inline text-primary" /></div>;
 
@@ -917,86 +1000,315 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
           {/* TAB 4: License & Plan */}
           {activeTab === 'license' && (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Active License & Trial Information</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Details of verified ZenterPrime license, plan tier, and 14-day trial evaluation.</p>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Account License & Entitlements</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Licenses belong to your ZenterPrime account ({accountEmail || userEmail || 'Authenticated User'}) and sync across logins.
+                  </p>
                 </div>
-                <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-1 rounded-full text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Active Verified</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRefreshLicenseState}
+                    disabled={refreshingLicense || licenseLoading}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${refreshingLicense || licenseLoading ? 'animate-spin' : ''}`} />
+                    <span>Sync Status</span>
+                  </button>
+                  <div
+                    className={`px-3 py-1 rounded-full text-xs font-bold border flex items-center gap-1.5 ${
+                      isPaidActive
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                        : lifecycleState === 'trial'
+                        ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                        : lifecycleState === 'pending_activation'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {isPaidActive || lifecycleState === 'trial' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5" />
+                    )}
+                    <span>{formatLifecycleStateLabel(lifecycleState)}</span>
+                  </div>
                 </div>
               </div>
 
+              {offlineFallback && (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                  <WifiOff className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Offline Verification Mode</p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5">
+                      Running on your signed local account cache.
+                      {offlineValidation?.offlineGraceUntil
+                        ? ` Reconnect to the internet before ${formatDate(offlineValidation.offlineGraceUntil)} to renew verification.`
+                        : ' Reconnect to the internet to verify license changes or activate a new key.'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Current Account License Summary Card */}
               <div className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-                <div className="flex items-start justify-between">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary">
+                    <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                          {isProf ? 'ZenterPrime Professional Edition' : 'ZenterPrime Standard Edition'}
+                          {isProf
+                            ? 'ZenterPrime Professional Edition'
+                            : isPaidActive && plan === 'standard'
+                            ? 'ZenterPrime Standard Edition'
+                            : lifecycleState === 'trial'
+                            ? 'ZenterPrime 14-Day Free Trial'
+                            : 'No Active Paid License'}
                         </h4>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider bg-indigo-600 text-white">
-                          Standard Silver
-                        </span>
+                        {billingCycle && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider bg-slate-800 dark:bg-slate-700 text-white">
+                            {billingCycle}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                        License Key: <strong className="text-slate-700 dark:text-slate-200">ZP-730-8QRK-6MLN</strong>
+                        License Key:{' '}
+                        <strong className="text-slate-700 dark:text-slate-200">
+                          {licenseKeyMasked || 'Not activated on this account'}
+                        </strong>
                       </p>
                     </div>
                   </div>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                    ✓ Verified
-                  </span>
+                  <div className="text-right">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Account Owner</span>
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {accountEmail || userEmail || '—'}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-200/60 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/60 dark:border-slate-800">
                   <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Current Status</span>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-1 block">ACTIVE</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">License State</span>
+                    <span
+                      className={`text-xs font-bold mt-1 block ${
+                        isPaidActive
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : lifecycleState === 'trial'
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {formatLifecycleStateLabel(lifecycleState)}
+                    </span>
                   </div>
                   <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">License Expiry Date</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">Perpetual / Active</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Validity / Expiry</span>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                      {lifecycleState === 'active_lifetime'
+                        ? 'Lifetime (Never Expires)'
+                        : expiresAt
+                        ? formatDate(expiresAt)
+                        : '—'}
+                    </span>
                   </div>
                   <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Days Remaining</span>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-1 block">Unlimited / Active</span>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                      {lifecycleState === 'active_lifetime'
+                        ? 'Unlimited'
+                        : isPaidActive || lifecycleState === 'trial'
+                        ? `${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'}`
+                        : 'Inactive'}
+                    </span>
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-slate-200/60 dark:border-slate-800">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Activate / Upgrade License Key</label>
-                  <div className="flex gap-2">
+                {/* Real Backend Activation / Upgrade Form */}
+                <form onSubmit={handleActivateLicenseKey} className="space-y-2 pt-3 border-t border-slate-200/60 dark:border-slate-800">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Activate or Upgrade License Key</span>
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <input
                       type="text"
                       value={licenseKeyInput}
-                      onChange={(e) => setLicenseKeyInput(e.target.value)}
-                      placeholder="Enter purchased License Key (e.g. ZP-PRO-2026-XXXX)"
-                      className="flex-1 px-4 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 rounded-lg text-xs font-mono outline-none"
+                      onChange={(e) => setLicenseKeyInput(e.target.value.toUpperCase())}
+                      placeholder="Enter website license key (e.g. ZP-PRO-2026-XXXX)"
+                      disabled={activatingLicense}
+                      className="flex-1 px-3.5 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-lg text-xs font-mono uppercase outline-none focus:border-primary"
                     />
                     <button
-                      type="button"
-                      onClick={() => {
-                        if (!licenseKeyInput.trim()) return alert("Please enter a valid license key.");
-                        alert("License key verified and upgraded successfully!");
-                        setLicenseKeyInput('');
-                      }}
-                      className="px-4 py-2 bg-primary text-white text-xs font-bold rounded-lg hover:bg-primary-dark transition-colors"
+                      type="submit"
+                      disabled={activatingLicense || !licenseKeyInput.trim()}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-primary text-white text-xs font-bold rounded-lg hover:bg-primary-dark transition-colors disabled:opacity-50"
                     >
-                      Upgrade Plan
+                      {activatingLicense ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                      <span>{activatingLicense ? 'Verifying...' : 'Activate Key'}</span>
                     </button>
                   </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    The key is verified on the central ZenterPrime server and bound to your account email. Keys issued to another account cannot be reassigned.
+                  </p>
+
+                  {licenseActionMsg && (
+                    <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{licenseActionMsg}</span>
+                    </div>
+                  )}
+                  {licenseActionError && (
+                    <div className="p-2.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{licenseActionError}</span>
+                    </div>
+                  )}
+                </form>
+              </div>
+
+              {/* License Beacon Seat Management */}
+              {(isPaidActive || beacon.activeDevices.length > 0) && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Monitor className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                          License Beacon — Active PCs ({beacon.activeDevices.length} / {beacon.maxDevices})
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {plan === 'professional'
+                            ? 'Professional plan allows up to 5 active Windows PCs under this account.'
+                            : 'Standard plan allows 1 active Windows PC at a time. Transfer anytime when moving PCs.'}
+                        </p>
+                      </div>
+                    </div>
+                    {(beacon.status === 'transfer_required' || beacon.status === 'revoked') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTransferBeaconSeat()}
+                        disabled={transferringBeacon}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg transition-colors disabled:opacity-50"
+                      >
+                        {transferringBeacon ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRightLeft className="w-3.5 h-3.5" />}
+                        <span>Transfer License to This PC</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {beacon.activeDevices.length > 0 && (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-lg overflow-hidden">
+                      {beacon.activeDevices.map((dev) => (
+                        <div key={dev.id} className="px-3 py-2.5 flex items-center justify-between gap-2 bg-slate-50/50 dark:bg-slate-800/20 text-xs">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{dev.deviceName}</span>
+                              {dev.isCurrentDevice && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                                  This PC
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-400">
+                              Last beacon: {dev.lastBeaconAt ? formatDate(dev.lastBeaconAt) : 'Active'}
+                            </span>
+                          </div>
+                          {!dev.isCurrentDevice && (
+                            <button
+                              type="button"
+                              onClick={() => handleTransferBeaconSeat(dev.id)}
+                              disabled={transferringBeacon}
+                              className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-primary underline shrink-0 disabled:opacity-50"
+                            >
+                              Replace with This PC
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Plan Comparison & Authoritative Feature Entitlements */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                      {PLAN_CATALOG.standard.name} Plan
+                    </h4>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">1 Windows PC</span>
+                  </div>
+                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300">
+                    ₹{PLAN_CATALOG.standard.pricing.monthly.toLocaleString('en-IN')}/mo · ₹{PLAN_CATALOG.standard.pricing.yearly.toLocaleString('en-IN')}/yr · ₹{PLAN_CATALOG.standard.pricing.lifetime.toLocaleString('en-IN')} lifetime
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {PLAN_CATALOG.standard.tagline}
+                  </p>
                 </div>
 
-                <div className="flex items-center justify-between text-xs text-slate-500 pt-2">
-                  <span>Desktop Build: <strong>v7.4.0 (Early Access)</strong> • <button type="button" onClick={() => alert("Already on latest v7.4.0 (Early Access) build.")} className="text-primary underline">Check for Updates</button></span>
-                  <button type="button" onClick={() => navigate('/companies')} className="text-slate-600 dark:text-slate-300 font-bold hover:underline">Switch Account / License</button>
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                      {PLAN_CATALOG.professional.name} Plan
+                    </h4>
+                    <span className="text-[11px] font-semibold text-primary">Multiple Windows PCs</span>
+                  </div>
+                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300">
+                    ₹{PLAN_CATALOG.professional.pricing.monthly.toLocaleString('en-IN')}/mo · ₹{PLAN_CATALOG.professional.pricing.yearly.toLocaleString('en-IN')}/yr · ₹{PLAN_CATALOG.professional.pricing.lifetime.toLocaleString('en-IN')} lifetime
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {PLAN_CATALOG.professional.tagline}
+                  </p>
                 </div>
+              </div>
+
+              {/* Active Feature Entitlement Matrix */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-3">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                  Professional Entitlements on This Account
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {(Object.keys(ENTITLEMENT_LABELS) as EntitlementKey[]).map((key) => {
+                    const allowed = hasEntitlement(key);
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 text-xs"
+                      >
+                        <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
+                          {ENTITLEMENT_LABELS[key].title}
+                        </span>
+                        {allowed ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Enabled
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 shrink-0">
+                            <Lock className="w-3 h-3" />
+                            Professional
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                <span>Desktop Build: <strong>v7.4.0 (Early Access)</strong></span>
+                <button type="button" onClick={() => navigate('/companies')} className="text-slate-600 dark:text-slate-300 font-bold hover:underline">
+                  Switch Workspace
+                </button>
               </div>
             </div>
           )}
@@ -1310,7 +1622,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
               {/* Recycle Sub-Tabs */}
               <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-lg">
-                {['All', 'Workspace', 'Sales Invoices', 'Purchase Bills', 'Customers', 'Vendors', 'Stock Master', 'Cashbook'].map((tab) => (
+                {['All', 'Workspace', 'Sales Invoices', 'Purchase Bills', 'Purchase Orders', 'Delivery Challans', 'Customers', 'Vendors', 'Stock Master', 'Cashbook'].map((tab) => (
                   <button
                     key={tab}
                     type="button"

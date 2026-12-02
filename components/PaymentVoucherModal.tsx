@@ -3,15 +3,22 @@ import { Loader2, Calendar, CreditCard, FileText, ArrowDownCircle, ArrowUpCircle
 import Modal from './Modal';
 import { supabase } from '../lib/supabase';
 import { runAccountingTransaction } from '../lib/offlineTransaction';
-import { getActiveCompanyId, formatDate, normalizeBill, safeSupabaseSave, syncTransactionToCashbook, formatCurrency, isTransactionForParty } from '../utils/helpers';
+import { getActiveCompanyId, formatDate, normalizeBill, safeSupabaseSave, syncTransactionToCashbook, formatCurrency, isTransactionForParty, isRejectedRecord, getLinkedPaymentStatus } from '../utils/helpers';
 export { isTransactionForParty };
 import { getDraft, saveDraft, clearDraft } from '../utils/draftManager';
+import { useCompany } from '../context/CompanyContext';
+
+export interface PaymentVoucherSaveResult {
+  voucher?: any;
+  linkedBillIds: string[];
+  updatedStatuses: Record<string, { status: string; totalPaid: number; outstanding: number }>;
+}
 
 interface PaymentVoucherModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialType?: 'Receipt' | 'Payment';
-  onSuccess?: () => void;
+  onSuccess?: (result?: PaymentVoucherSaveResult) => void;
   initialPartyName?: string;
   initialBillId?: string;
   initialAmount?: number | string;
@@ -42,7 +49,8 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   const [loadingBills, setLoadingBills] = useState(false);
 
-  const cid = getActiveCompanyId();
+  const { activeCompany } = useCompany();
+  const cid = activeCompany?.id || getActiveCompanyId();
   const draftKey = `payment_voucher_${cid}_${voucherType}`;
   const [isDraftRestored, setIsDraftRestored] = useState(false);
 
@@ -107,11 +115,8 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
 
   // Load Parties
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !cid) return;
     const loadParties = async () => {
-      const cid = getActiveCompanyId();
-      if (!cid) return;
-
       const { data: vends } = await supabase.from('vendors').select('*').eq('company_id', cid).eq('is_deleted', false).order('name');
       const { data: custs } = await supabase.from('customers').select('*').eq('company_id', cid).eq('is_deleted', false).order('name');
 
@@ -142,7 +147,13 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
     };
 
     loadParties();
-  }, [isOpen]);
+    window.addEventListener('partiesUpdated', loadParties);
+    window.addEventListener('workspaceSynced', loadParties);
+    return () => {
+      window.removeEventListener('partiesUpdated', loadParties);
+      window.removeEventListener('workspaceSynced', loadParties);
+    };
+  }, [isOpen, cid]);
 
   // Load Pending Bills for selected Party
   useEffect(() => {
@@ -168,29 +179,47 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
 
         if (error) throw error;
 
-        // Extract already paid bill IDs from all payment/receipt vouchers
-        const paidIds = (data || [])
-          .filter((item: any) => item.items && (item.items as any).is_payment_voucher === true)
-          .flatMap((v: any) => v.items?.linked_bills || []);
+        const activeVouchers = (data || [])
+          .map((item: any) => {
+            const norm = normalizeBill(item);
+            return norm ? { ...norm, type: voucherType === 'Receipt' ? 'Sale' : 'Purchase' } : null;
+          })
+          .filter((item: any) => item && !isRejectedRecord(item) && item.items_raw?.is_payment_voucher === true);
 
+        const paidIds = activeVouchers.flatMap((v: any) => v.items_raw?.linked_bills || []);
         setAlreadyPaidBillIds(paidIds);
 
-        // Filter bills for the selected party using case-insensitive matching
+        // Filter non-rejected bills for the selected party using case-insensitive matching
         const pNameLower = partyName.trim().toLowerCase();
-        const bills = (data || []).filter((item: any) => {
-          const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
-          const itemParty = (voucherType === 'Receipt' ? (item.customer_name || item.vendor_name) : (item.vendor_name || item.customer_name)) || '';
-          const nameMatch = itemParty.trim().toLowerCase() === pNameLower;
-          const isTargetBill = initialBillId && item.id === initialBillId;
-          return !isVoucher && (nameMatch || isTargetBill);
-        });
+        const bills = (data || [])
+          .filter((item: any) => {
+            if (isRejectedRecord(item)) return false;
+            const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
+            const itemParty = (voucherType === 'Receipt' ? (item.customer_name || item.vendor_name) : (item.vendor_name || item.customer_name)) || '';
+            const nameMatch = itemParty.trim().toLowerCase() === pNameLower;
+            const isTargetBill = initialBillId && item.id === initialBillId;
+            return !isVoucher && (nameMatch || isTargetBill);
+          })
+          .map((item: any) => {
+            const norm = normalizeBill(item);
+            const doc = { ...norm, type: voucherType === 'Receipt' ? 'Sale' : 'Purchase' };
+            const ps = getLinkedPaymentStatus(doc, activeVouchers);
+            return {
+              ...doc,
+              totalPaid: ps.totalPaid,
+              outstanding: ps.outstanding,
+              isPaid: ps.isPaid
+            };
+          });
 
         setPartyBills(bills);
         if (initialBillId && bills.some((b: any) => b.id === initialBillId)) {
           setSelectedBillIds([initialBillId]);
           const targetB = bills.find((b: any) => b.id === initialBillId);
           if (targetB) {
-            const billAmt = initialAmount ? Number(initialAmount) : Number(targetB.grand_total || 0);
+            const billAmt = initialAmount !== undefined && Number(initialAmount) > 0
+              ? Number(initialAmount)
+              : Number(targetB.outstanding ?? targetB.grand_total ?? 0);
             if (billAmt > 0) {
               setAmount(billAmt.toFixed(2));
             }
@@ -216,7 +245,7 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
 
       const total = partyBills
         .filter((b: any) => next.includes(b.id))
-        .reduce((sum: number, b: any) => sum + (Number(b.grand_total) || 0), 0);
+        .reduce((sum: number, b: any) => sum + Number(b.outstanding ?? b.grand_total ?? 0), 0);
 
       setAmount(total > 0 ? total.toFixed(2) : '');
       return next;
@@ -224,15 +253,8 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
   };
 
   const totalOutstanding = useMemo(() => {
-    return partyBills
-      .filter((b: any) => {
-        const hasDirectPayment = (Array.isArray(b.items?.payment_details) && b.items.payment_details.length > 0) ||
-                                 (Array.isArray(b.payment_details) && b.payment_details.length > 0);
-        const isLinked = alreadyPaidBillIds.includes(b.id);
-        return !hasDirectPayment && !isLinked;
-      })
-      .reduce((sum: number, b: any) => sum + (Number(b.grand_total) || 0), 0);
-  }, [partyBills, alreadyPaidBillIds]);
+    return partyBills.reduce((sum: number, b: any) => sum + Number(b.outstanding ?? 0), 0);
+  }, [partyBills]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -319,6 +341,9 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
         payload.bill_number = generatedNo;
       }
 
+      let savedVoucherRow: any = null;
+      const updatedStatuses: Record<string, { status: string; totalPaid: number; outstanding: number }> = {};
+
       await runAccountingTransaction(
         {
           operationType: isReceipt ? 'receipt_voucher_create' : 'payment_voucher_create',
@@ -328,16 +353,45 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
           const res = await safeSupabaseSave(table, payload);
 
           if (res && res.data && res.data[0]) {
+            savedVoucherRow = res.data[0];
             await syncTransactionToCashbook(res.data[0]);
           }
 
-          // Update linked bills status to 'Paid'
+          // Update linked bills status based on whether total linked payments settle the full bill
           if (selectedBillIds.length > 0) {
-            const { error: linkErr } = await supabase
+            const { data: tableRows } = await supabase
               .from(table)
-              .update({ status: 'Paid' })
-              .in('id', selectedBillIds);
-            if (linkErr) throw linkErr;
+              .select('*')
+              .eq('company_id', cid)
+              .eq('is_deleted', false);
+            const activeVouchers = (tableRows || [])
+              .map((r: any) => {
+                const norm = normalizeBill(r);
+                return norm ? { ...norm, type: isReceipt ? 'Sale' : 'Purchase' } : null;
+              })
+              .filter((r: any) => r && !isRejectedRecord(r) && r.items_raw?.is_payment_voucher === true);
+
+            for (const billId of selectedBillIds.map(String)) {
+              const targetRow = (tableRows || []).find((r: any) => String(r.id) === billId);
+              if (!targetRow || isRejectedRecord(targetRow)) continue;
+              const norm = normalizeBill(targetRow);
+              const paymentInfo = getLinkedPaymentStatus(
+                { ...norm, type: isReceipt ? 'Sale' : 'Purchase' },
+                activeVouchers
+              );
+              updatedStatuses[billId] = {
+                status: paymentInfo.status,
+                totalPaid: paymentInfo.totalPaid,
+                outstanding: paymentInfo.outstanding
+              };
+              if (targetRow.status !== paymentInfo.status) {
+                const { error: linkErr } = await supabase
+                  .from(table)
+                  .update({ status: paymentInfo.status })
+                  .eq('id', billId);
+                if (linkErr) throw linkErr;
+              }
+            }
           }
         }
       );
@@ -346,7 +400,13 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
       setIsDraftRestored(false);
       window.dispatchEvent(new Event('appSettingsChanged'));
 
-      if (onSuccess) onSuccess();
+      if (onSuccess) {
+        onSuccess({
+          voucher: savedVoucherRow || payload,
+          linkedBillIds: selectedBillIds.map(String),
+          updatedStatuses
+        });
+      }
 
       if (isSaveAndNew) {
         resetForm();
@@ -511,11 +571,10 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
             ) : (
               <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1 divide-y divide-slate-100 dark:divide-slate-800">
                 {partyBills.map((b) => {
-                  const hasDirectPayment = (Array.isArray(b.items?.payment_details) && b.items.payment_details.length > 0) ||
-                                           (Array.isArray(b.payment_details) && b.payment_details.length > 0);
-                  const isPaid = hasDirectPayment || alreadyPaidBillIds.includes(b.id);
+                  const isPaid = Boolean(b.isPaid);
                   const isChecked = isPaid || selectedBillIds.includes(b.id);
                   const billNo = b.invoice_number || b.bill_number;
+                  const displayAmt = Number(b.outstanding ?? b.grand_total ?? 0);
                   return (
                     <label
                       key={b.id}
@@ -548,7 +607,7 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({
                         </div>
                       </div>
                       <span className="font-semibold text-slate-950 dark:text-white">
-                        {formatCurrency(Number(b.grand_total) || 0)}
+                        {formatCurrency(isPaid ? Number(b.grand_total || 0) : displayAmt)}
                       </span>
                     </label>
                   );

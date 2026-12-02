@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, ArrowUpRight, ArrowDownLeft, Calculator, Printer, History, Loader2 } from 'lucide-react';
-import { formatCurrency, formatDate, getActiveCompanyId, normalizeBill, getEffectiveCompanyInfo, isTransactionForParty } from '../utils/helpers';
+import { formatCurrency, formatDate, getActiveCompanyId, normalizeBill, getEffectiveCompanyInfo, isTransactionForParty, isRejectedRecord } from '../utils/helpers';
 import { supabase } from '../lib/supabase';
 import PartyLedgerPrintModal from './PartyLedgerPrintModal';
 
@@ -121,6 +121,7 @@ const LedgerModal: React.FC<LedgerModalProps> = ({ isOpen, onClose, party, type 
     const events: LedgerEvent[] = [];
 
     transactions.forEach(t => {
+      if (isRejectedRecord(t)) return;
       const amount = Number(t.grand_total) || 0;
       const docNo = t.invoice_number || t.bill_number || t.challan_number || '';
       const tDate = t.date || '';

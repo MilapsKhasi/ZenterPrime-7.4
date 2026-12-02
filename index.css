@@ -145,6 +145,409 @@ body {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+/* =========================================
+   TRANSACTION ROW IN-PLACE ANIMATIONS
+   ========================================= */
+@keyframes txBlueSweepLTR {
+  0% {
+    transform: scaleX(0);
+    opacity: 0.9;
+  }
+  12% {
+    opacity: 1;
+  }
+  84% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+@keyframes txCellRevealPulse {
+  0% {
+    background-color: rgba(59, 130, 246, 0.16);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes txRedBarBottomToTop {
+  0% {
+    transform: scaleY(0);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes txDeleteSwipeUp {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  20% {
+    transform: translateY(-6%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-105%);
+    opacity: 0;
+  }
+}
+
+@keyframes txSettleGreenBar {
+  0% {
+    transform: translateX(0) scaleX(0);
+    opacity: 0.92;
+  }
+  25% {
+    transform: translateX(0) scaleX(1);
+    opacity: 1;
+  }
+  75% {
+    transform: translateX(0) scaleX(1);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translateX(100%) scaleX(1);
+    opacity: 0;
+  }
+}
+
+@keyframes txSettleLabelFlow {
+  0% {
+    left: 2%;
+    top: 50%;
+    transform: translate(-100%, -50%);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  25% {
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    opacity: 1;
+  }
+  75% {
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    opacity: 1;
+  }
+  100% {
+    left: 104%;
+    top: 50%;
+    transform: translate(0%, -50%);
+    opacity: 0;
+  }
+}
+
+@keyframes txRejectRedBarBTT {
+  0% {
+    transform: translateX(0) scaleY(0);
+    opacity: 0.92;
+  }
+  25% {
+    transform: translateX(0) scaleY(1);
+    opacity: 1;
+  }
+  75% {
+    transform: translateX(0) scaleY(1);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translateX(100%) scaleY(1);
+    opacity: 0;
+  }
+}
+
+@keyframes txRejectLabelFlow {
+  0% {
+    left: 50%;
+    top: 108%;
+    transform: translate(-50%, 0%);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  25% {
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    opacity: 1;
+  }
+  75% {
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    opacity: 1;
+  }
+  100% {
+    left: 104%;
+    top: 50%;
+    transform: translate(0%, -50%);
+    opacity: 0;
+  }
+}
+
+@keyframes txAddGreenBarBTT {
+  0% {
+    transform: scaleY(0);
+    opacity: 0.95;
+  }
+  52% {
+    transform: scaleY(1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 0;
+  }
+}
+
+@keyframes txAddedSwipeUp {
+  0% {
+    transform: translateY(44px);
+    opacity: 0.25;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes txShiftDown {
+  0% {
+    transform: translateY(-54px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes txShiftUpTick {
+  0% {
+    transform: translateY(10px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+.tx-overlay-edit-bar {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: linear-gradient(
+    90deg,
+    rgba(59, 130, 246, 0.08) 0%,
+    rgba(59, 130, 246, 0.22) 72%,
+    rgba(37, 99, 235, 0.48) 94%,
+    rgba(96, 165, 250, 0.92) 98.5%,
+    rgba(59, 130, 246, 0) 100%
+  );
+  box-shadow: inset -4px 0 14px rgba(59, 130, 246, 0.45);
+  animation: txBlueSweepLTR 920ms linear forwards !important;
+}
+
+.tx-cell-revealed {
+  animation: txCellRevealPulse 520ms ease-out forwards !important;
+}
+
+.tx-overlay-delete-swipe {
+  animation: txDeleteSwipeUp 500ms cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+}
+
+.tx-overlay-red-up {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  background: linear-gradient(
+    0deg,
+    rgba(220, 38, 38, 0.48) 0%,
+    rgba(239, 68, 68, 0.28) 68%,
+    rgba(248, 113, 113, 0.82) 96%,
+    rgba(220, 38, 38, 0) 100%
+  );
+  animation: txRedBarBottomToTop 320ms ease-out forwards !important;
+}
+
+tr.tx-row-deleting {
+  position: relative;
+  z-index: 2 !important;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+tr.tx-row-deleting > td {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-bottom-width: 0 !important;
+  line-height: 0 !important;
+  font-size: 0 !important;
+  color: transparent !important;
+  transition:
+    padding 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    line-height 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    font-size 420ms cubic-bezier(0.4, 0, 0.2, 1),
+    color 200ms ease !important;
+}
+
+tr.tx-row-deleting > td > * {
+  transform: translateY(-110%) !important;
+  opacity: 0 !important;
+  max-height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  overflow: hidden !important;
+  transition:
+    transform 440ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 240ms ease,
+    max-height 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    padding 480ms cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+tr.tx-row-above-deleting,
+thead.tx-thead-above-deleting {
+  position: relative;
+  z-index: 30 !important;
+}
+
+thead.tx-thead-above-deleting > tr {
+  background-color: #f8fafc !important;
+}
+
+.dark thead.tx-thead-above-deleting > tr {
+  background-color: #1e293b !important;
+}
+
+tr.tx-row-above-deleting:not(.tx-row-rejected) > td {
+  background-color: #ffffff !important;
+}
+
+.dark tr.tx-row-above-deleting:not(.tx-row-rejected) > td {
+  background-color: #0f172a !important;
+}
+
+tr.tx-row-above-deleting.tx-row-rejected > td {
+  background-color: #fff1f2 !important;
+}
+
+.dark tr.tx-row-above-deleting.tx-row-rejected > td {
+  background-color: #2b0f18 !important;
+}
+
+tr.tx-row-shift-up {
+  animation: txShiftUpTick 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+.tx-overlay-settle-bar {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: linear-gradient(
+    90deg,
+    rgba(16, 185, 129, 0.14) 0%,
+    rgba(16, 185, 129, 0.28) 65%,
+    rgba(5, 150, 105, 0.54) 95%,
+    rgba(52, 211, 153, 0.88) 100%
+  );
+  box-shadow: inset -4px 0 14px rgba(16, 185, 129, 0.42);
+  animation: txSettleGreenBar 2000ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+.tx-overlay-settle-label {
+  position: absolute;
+  animation: txSettleLabelFlow 2000ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+.tx-overlay-reject-bar {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  background: linear-gradient(
+    0deg,
+    rgba(225, 29, 72, 0.44) 0%,
+    rgba(244, 63, 94, 0.26) 65%,
+    rgba(251, 113, 133, 0.8) 96%,
+    rgba(244, 63, 94, 0.12) 100%
+  );
+  box-shadow: inset 0 4px 14px rgba(225, 29, 72, 0.35);
+  animation: txRejectRedBarBTT 2000ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+.tx-overlay-reject-label {
+  position: absolute;
+  animation: txRejectLabelFlow 2000ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+tr.tx-row-added {
+  position: relative;
+  z-index: 25 !important;
+  animation: txAddedSwipeUp 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+tr.tx-row-added > td {
+  background-color: #ffffff !important;
+}
+
+.dark tr.tx-row-added > td {
+  background-color: #0f172a !important;
+}
+
+tr.tx-row-shift-down {
+  position: relative;
+  z-index: 5 !important;
+  animation: txShiftDown 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+.tx-overlay-add-bar {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom center;
+  background: linear-gradient(
+    0deg,
+    rgba(16, 185, 129, 0.4) 0%,
+    rgba(16, 185, 129, 0.22) 68%,
+    rgba(52, 211, 153, 0.78) 97%,
+    rgba(16, 185, 129, 0) 100%
+  );
+  animation: txAddGreenBarBTT 880ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-overlay-edit-bar,
+  .tx-cell-revealed,
+  .tx-overlay-delete-swipe,
+  .tx-overlay-red-up,
+  .tx-overlay-settle-bar,
+  .tx-overlay-settle-label,
+  .tx-overlay-reject-bar,
+  .tx-overlay-reject-label,
+  tr.tx-row-added,
+  tr.tx-row-shift-down,
+  tr.tx-row-shift-up,
+  .tx-overlay-add-bar {
+    animation-duration: 0.01ms !important;
+  }
+  tr.tx-row-deleting > td,
+  tr.tx-row-deleting > td > * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
 button, input, select, textarea, h1, h2, h3, h4, h5, h6, p, span, div, td, th, pre, code, label, .font-mono, .font-sans, .font-serif {
   font-family: 'Ubuntu', sans-serif !important;
 }

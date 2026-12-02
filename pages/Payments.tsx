@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Search, Loader2, Trash2, Plus, Wallet, CreditCard, ArrowDownCircle, ArrowUpCircle, Calendar, FileText, Edit, Lock } from 'lucide-react';
-import { formatDate, getActiveCompanyId, normalizeBill, safeSupabaseSave, syncTransactionToCashbook, formatCurrency, unsyncTransactionFromCashbook } from '../utils/helpers';
+import { formatDate, getActiveCompanyId, normalizeBill, safeSupabaseSave, syncTransactionToCashbook, formatCurrency, unsyncTransactionFromCashbook, isRejectedRecord, getLinkedPaymentStatus, sortTransactionsNewestFirst } from '../utils/helpers';
 import Modal from '../components/Modal';
 import DateFilter, { DateFilterHandle } from '../components/DateFilter';
 import EmptyState from '../components/EmptyState';
@@ -10,8 +10,12 @@ import PageHeader from '../components/PageHeader';
 import SectionIcon from '../components/SectionIcon';
 import { supabase } from '../lib/supabase';
 import { ActionMenu } from '../components/ActionMenu';
+import { RejectedEntryDetailsModal, RejectedEntryHistoryModal, buildRejectedActionMenuItems } from '../components/RejectedEntryModals';
+import { restoreRejectedPaymentVoucher, moveRejectedToRecycleBin } from '../utils/rejectionHelper';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useRowAnimations } from '../hooks/useRowAnimations';
+import { TableAnimationOverlay } from '../components/TableAnimationOverlay';
 
 interface Voucher {
   id: string;
@@ -40,6 +44,10 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
   const [totalPayables, setTotalPayables] = useState(0);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<{ isOpen: boolean; voucher: Voucher | null }>({ isOpen: false, voucher: null });
+  const [restoreDialog, setRestoreDialog] = useState<{ isOpen: boolean; voucher: Voucher | null }>({ isOpen: false, voucher: null });
+  const [recycleDialog, setRecycleDialog] = useState<{ isOpen: boolean; voucher: Voucher | null }>({ isOpen: false, voucher: null });
+  const [detailsModalVoucher, setDetailsModalVoucher] = useState<Voucher | null>(null);
+  const [historyModalVoucher, setHistoryModalVoucher] = useState<Voucher | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [dateRange, setDateRange] = useState<{ startDate: string | null, endDate: string | null }>({ startDate: null, endDate: null });
@@ -65,20 +73,24 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
       const targetId = location.state.highlightedId || location.state.selectedItem?.id;
       const found = vouchers.find(v => v.id === targetId);
       if (found) {
-        handleEditVoucher(found);
+        if (!isRejectedRecord(found.raw)) {
+          handleEditVoucher(found);
+        }
       } else if (location.state.selectedItem) {
         const raw = location.state.selectedItem;
-        handleEditVoucher({
-          id: raw.id,
-          date: raw.date || new Date().toISOString().split('T')[0],
-          voucher_no: raw.invoice_number || raw.bill_number || raw.voucher_no || 'VCH',
-          type: raw.type || (raw.invoice_number ? 'Receipt' : 'Payment'),
-          party_name: raw.customer_name || raw.vendor_name || raw.party_name || '',
-          amount: Number(raw.grand_total || raw.amount || 0),
-          account: raw.account || 'Cash',
-          description: raw.description || '',
-          raw
-        });
+        if (!isRejectedRecord(raw)) {
+          handleEditVoucher({
+            id: raw.id,
+            date: raw.date || new Date().toISOString().split('T')[0],
+            voucher_no: raw.invoice_number || raw.bill_number || raw.voucher_no || 'VCH',
+            type: raw.type || (raw.invoice_number ? 'Receipt' : 'Payment'),
+            party_name: raw.customer_name || raw.vendor_name || raw.party_name || '',
+            amount: Number(raw.grand_total || raw.amount || 0),
+            account: raw.account || 'Cash',
+            description: raw.description || '',
+            raw
+          });
+        }
       }
     }
   }, [loading, vouchers, location.state]);
@@ -104,6 +116,14 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
   const [loadingBills, setLoadingBills] = useState(false);
 
   const dateFilterRef = useRef<DateFilterHandle>(null);
+  const modalBusyRef = useRef(false);
+  modalBusyRef.current = isModalOpen;
+
+  const loadDataRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
+  const rowAnim = useRowAnimations<Voucher>({
+    setItems: setVouchers,
+    onSilentSync: () => loadDataRef.current({ silent: true }),
+  });
 
   // Sync voucherType with typeFilter when route changes
   useEffect(() => {
@@ -135,24 +155,40 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
         
         if (error) throw error;
 
-        // Collect all linked bill IDs from existing vouchers (excluding current editing voucher)
-        const paidIds = (data || [])
-          .filter((item: any) => {
-            const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
-            return isVoucher && (!editingVoucher || item.id !== editingVoucher.id);
+        const activeVouchers = (data || [])
+          .map((item: any) => {
+            const norm = normalizeBill(item);
+            return norm ? { ...norm, type: voucherType === 'Receipt' ? 'Sale' : 'Purchase' } : null;
           })
-          .flatMap((v: any) => v.items?.linked_bills || []);
+          .filter((item: any) => {
+            if (!item || isRejectedRecord(item)) return false;
+            return item.items_raw?.is_payment_voucher === true && (!editingVoucher || String(item.id) !== String(editingVoucher.id));
+          });
 
+        const paidIds = activeVouchers.flatMap((v: any) => v.items_raw?.linked_bills || []);
         setAlreadyPaidBillIds(paidIds);
 
-        // Filter out standalone payment/receipt vouchers and match the selected party name (case-insensitive)
+        // Filter out standalone payment/receipt vouchers and rejected entries, match selected party name (case-insensitive)
         const pNameLower = partyName.trim().toLowerCase();
-        const bills = (data || []).filter((item: any) => {
-          const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
-          const itemParty = (voucherType === 'Receipt' ? item.customer_name : item.vendor_name) || '';
-          const nameMatch = itemParty.trim().toLowerCase() === pNameLower;
-          return !isVoucher && nameMatch;
-        });
+        const bills = (data || [])
+          .filter((item: any) => {
+            if (isRejectedRecord(item)) return false;
+            const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
+            const itemParty = (voucherType === 'Receipt' ? item.customer_name : item.vendor_name) || '';
+            const nameMatch = itemParty.trim().toLowerCase() === pNameLower;
+            return !isVoucher && nameMatch;
+          })
+          .map((item: any) => {
+            const norm = normalizeBill(item);
+            const doc = { ...norm, type: voucherType === 'Receipt' ? 'Sale' : 'Purchase' };
+            const ps = getLinkedPaymentStatus(doc, activeVouchers);
+            return {
+              ...doc,
+              totalPaid: ps.totalPaid,
+              outstanding: ps.outstanding,
+              isPaid: ps.isPaid
+            };
+          });
 
         setPartyBills(bills);
         
@@ -181,7 +217,7 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
       
       const total = partyBills
         .filter((b: any) => next.includes(b.id))
-        .reduce((sum: number, b: any) => sum + (Number(b.grand_total) || 0), 0);
+        .reduce((sum: number, b: any) => sum + Number(b.outstanding ?? b.grand_total ?? 0), 0);
       
       setAmount(total > 0 ? total.toFixed(2) : '');
       return next;
@@ -189,21 +225,16 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
   };
 
   const totalOutstanding = useMemo(() => {
-    return partyBills
-      .filter((b: any) => {
-        const hasDirectPayment = (Array.isArray(b.items?.payment_details) && b.items.payment_details.length > 0) ||
-                                 (Array.isArray(b.payment_details) && b.payment_details.length > 0);
-        const isLinked = alreadyPaidBillIds.includes(b.id);
-        return !hasDirectPayment && !isLinked;
-      })
-      .reduce((sum: number, b: any) => sum + (Number(b.grand_total) || 0), 0);
-  }, [partyBills, alreadyPaidBillIds]);
+    return partyBills.reduce((sum: number, b: any) => sum + Number(b.outstanding ?? 0), 0);
+  }, [partyBills]);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setLoading(true);
+    }
     const cid = getActiveCompanyId();
     if (!cid) {
-      setLoading(false);
+      if (!options?.silent) setLoading(false);
       return;
     }
 
@@ -233,27 +264,20 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
         paymentsQuery
       ]);
 
-      // Calculate Total Receivables and Payables
+      // Calculate Total Receivables and Payables (excluding rejected documents & rejected vouchers)
       const allPaymentVouchers = [
-        ...(paymentsData || []).map((b: any) => normalizeBill(b)).filter((b: any) => b?.items_raw?.is_payment_voucher === true),
-        ...(receiptsData || []).map((s: any) => normalizeBill(s)).filter((s: any) => s?.items_raw?.is_payment_voucher === true)
+        ...(paymentsData || []).map((b: any) => normalizeBill(b)).filter((b: any) => !isRejectedRecord(b) && b?.items_raw?.is_payment_voucher === true),
+        ...(receiptsData || []).map((s: any) => normalizeBill(s)).filter((s: any) => !isRejectedRecord(s) && s?.items_raw?.is_payment_voucher === true)
       ];
 
-      const actualSales = (receiptsData || []).map((s: any) => normalizeBill(s)).filter((s: any) => s && !s?.items_raw?.is_payment_voucher);
-      const actualBills = (paymentsData || []).map((b: any) => normalizeBill(b)).filter((b: any) => b && !b?.items_raw?.is_payment_voucher);
+      const actualSales = (receiptsData || []).map((s: any) => normalizeBill(s)).filter((s: any) => s && !isRejectedRecord(s) && !s?.items_raw?.is_payment_voucher);
+      const actualBills = (paymentsData || []).map((b: any) => normalizeBill(b)).filter((b: any) => b && !isRejectedRecord(b) && !b?.items_raw?.is_payment_voucher);
 
       const getInvoiceOutstanding = (inv: any, isSale: boolean) => {
-        if (inv.status === 'Paid') return 0;
-        const linkedVouchers = allPaymentVouchers.filter(v => {
-          const isCorrectType = isSale ? (v.customer_name || v.type === 'Sale') : (v.vendor_name || v.type === 'Purchase');
-          return isCorrectType && v.items_raw?.linked_bills?.includes(inv.id);
-        });
-        const totalPaidOnInv = linkedVouchers.reduce((sum, v) => {
-          const pDetails = v.items_raw?.payment_details;
-          const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
-          return sum + pArray.reduce((s: number, p: any) => s + (Number(p.payment_amount) || 0), 0);
-        }, 0);
-        return Math.max(0, Number(inv.grand_total || 0) - totalPaidOnInv);
+        return getLinkedPaymentStatus(
+          { ...inv, type: isSale ? 'Sale' : 'Purchase' },
+          allPaymentVouchers
+        ).outstanding;
       };
 
       setTotalReceivables(actualSales.reduce((sum: number, inv: any) => sum + getInvoiceOutstanding(inv, true), 0));
@@ -307,18 +331,12 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
           });
       }
 
-      // Combine and sort by date ascending so new entries are appended at the bottom
-      const combined = [...receipts, ...payments].sort((a, b) => {
-        const dateA = new Date(a.date).getTime();
-        const dateB = new Date(b.date).getTime();
-        if (dateA !== dateB) return dateA - dateB;
-        
-        const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
-        const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
-        if (timeA !== timeB) return timeA - timeB;
+      // Combine and sort newest created entries first so new entries stay above older existing ones
+      const combined = sortTransactionsNewestFirst([...receipts, ...payments]);
+      if (options?.silent && rowAnim.queueSilentSyncIfAnimating()) {
+        return;
+      }
 
-        return (a.voucher_no || '').localeCompare(b.voucher_no || '');
-      });
       setVouchers(combined);
 
       // 3. Load Customers & Vendors with strict party filtering
@@ -354,13 +372,19 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
     } catch (err: any) {
       console.error("Error loading payment vouchers:", err.message || err);
     } finally {
-      setLoading(false);
+      if (!options?.silent) {
+        setLoading(false);
+      }
     }
   };
+  loadDataRef.current = loadData;
 
   useEffect(() => {
     loadData();
-    const handleRefresh = () => loadData();
+    const handleRefresh = () => {
+      if (modalBusyRef.current || rowAnim.queueSilentSyncIfAnimating()) return;
+      loadData({ silent: true });
+    };
     window.addEventListener('appSettingsChanged', handleRefresh);
     return () => window.removeEventListener('appSettingsChanged', handleRefresh);
   }, [dateRange, typeFilter]);
@@ -378,6 +402,7 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
   };
 
   const handleEditVoucher = (voucher: Voucher) => {
+    if (isRejectedRecord(voucher.raw)) return;
     setEditingVoucher(voucher);
     setVoucherType(voucher.type);
     setDate(voucher.date);
@@ -514,20 +539,69 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
         await syncTransactionToCashbook(res.data[0]);
       }
 
-      // Update linked bills status to 'Paid'
-      if (selectedBillIds.length > 0) {
-        await supabase
+      // Update linked bills status based on whether linked vouchers now settle the full bill
+      const previouslyLinked = Array.isArray(editingVoucher?.raw?.items?.linked_bills)
+        ? editingVoucher.raw.items.linked_bills.map(String)
+        : [];
+      const affectedIds = Array.from(new Set([...selectedBillIds.map(String), ...previouslyLinked]));
+
+      if (affectedIds.length > 0) {
+        const { data: tableRows } = await supabase
           .from(table)
-          .update({ status: 'Paid' })
-          .in('id', selectedBillIds);
+          .select('*')
+          .eq('company_id', cid)
+          .eq('is_deleted', false);
+        const activeVouchers = (tableRows || [])
+          .map((r: any) => {
+            const norm = normalizeBill(r);
+            return norm ? { ...norm, type: isReceipt ? 'Sale' : 'Purchase' } : null;
+          })
+          .filter((r: any) => r && !isRejectedRecord(r) && r.items_raw?.is_payment_voucher === true);
+
+        for (const billId of affectedIds) {
+          const targetRow = (tableRows || []).find((r: any) => String(r.id) === billId);
+          if (!targetRow || isRejectedRecord(targetRow)) continue;
+          const norm = normalizeBill(targetRow);
+          const nextStatus = getLinkedPaymentStatus(
+            { ...norm, type: isReceipt ? 'Sale' : 'Purchase' },
+            activeVouchers
+          ).status;
+          if (targetRow.status !== nextStatus) {
+            await supabase.from(table).update({ status: nextStatus }).eq('id', billId);
+          }
+        }
       }
 
+      const savedRow = (res && res.data && res.data[0]) ? res.data[0] : { ...payload, id: editingVoucher?.id || `vch_${Date.now()}` };
+      const savedVoucherObj: Voucher = {
+        id: savedRow.id,
+        date: savedRow.date || date,
+        created_at: savedRow.created_at,
+        voucher_no: generatedNo,
+        type: voucherType,
+        party_name: partyName,
+        account: account.trim(),
+        amount: parsedAmount,
+        description: finalDesc,
+        raw: savedRow,
+      };
+
+      const targetEditing = editingVoucher;
+      rowAnim.markMutationSuppress(1500);
       window.dispatchEvent(new Event('appSettingsChanged'));
       if (!isSaveAndNew) {
         setIsModalOpen(false);
       }
       resetForm();
-      loadData();
+
+      if (targetEditing && targetEditing.type === voucherType) {
+        rowAnim.triggerEdit(savedVoucherObj.id, targetEditing, savedVoucherObj);
+      } else if (targetEditing) {
+        setVouchers((prev) => prev.filter((v) => String(v.id) !== String(targetEditing.id)));
+        rowAnim.triggerAdd(savedVoucherObj);
+      } else {
+        rowAnim.triggerAdd(savedVoucherObj);
+      }
     } catch (err: any) {
       alert("Error saving voucher: " + err.message);
     } finally {
@@ -536,6 +610,7 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
   };
 
   const handleDeleteVoucher = (voucher: Voucher) => {
+    if (isRejectedRecord(voucher.raw)) return;
     verifyAction('Delete Voucher', () => {
       setDeleteDialog({ isOpen: true, voucher });
     });
@@ -544,30 +619,104 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
   const confirmDelete = async () => {
     const voucher = deleteDialog.voucher;
     if (!voucher) return;
+    setDeleteDialog({ isOpen: false, voucher: null });
 
-    setLoading(true);
     try {
-      const table = voucher.type === 'Receipt' ? 'sales_invoices' : 'purchase_bills';
-      const { error } = await supabase.from(table).update({ is_deleted: true }).eq('id', voucher.id);
-      if (error) throw error;
+      await rowAnim.withLocalMutation(async () => {
+        const table = voucher.type === 'Receipt' ? 'sales_invoices' : 'purchase_bills';
+        const cid = getActiveCompanyId();
+        const { error } = await supabase.from(table).update({ is_deleted: true }).eq('id', voucher.id);
+        if (error) throw error;
 
-      if (voucher.raw) {
-        await unsyncTransactionFromCashbook(voucher.raw);
+        if (voucher.raw) {
+          await unsyncTransactionFromCashbook(voucher.raw);
 
-        const linked = voucher.raw.items?.linked_bills || [];
-        if (linked.length > 0) {
-          await supabase.from(table).update({ status: 'Pending' }).in('id', linked);
+          const linked = Array.isArray(voucher.raw.items?.linked_bills)
+            ? voucher.raw.items.linked_bills.map(String)
+            : [];
+          if (linked.length > 0 && cid) {
+            const { data: tableRows } = await supabase
+              .from(table)
+              .select('*')
+              .eq('company_id', cid)
+              .eq('is_deleted', false);
+            const activeVouchers = (tableRows || [])
+              .map((r: any) => {
+                const norm = normalizeBill(r);
+                return norm ? { ...norm, type: voucher.type === 'Receipt' ? 'Sale' : 'Purchase' } : null;
+              })
+              .filter((r: any) => r && !isRejectedRecord(r) && r.items_raw?.is_payment_voucher === true);
+
+            for (const billId of linked) {
+              const targetRow = (tableRows || []).find((r: any) => String(r.id) === billId);
+              if (!targetRow || isRejectedRecord(targetRow)) continue;
+              const norm = normalizeBill(targetRow);
+              const nextStatus = getLinkedPaymentStatus(
+                { ...norm, type: voucher.type === 'Receipt' ? 'Sale' : 'Purchase' },
+                activeVouchers
+              ).status;
+              if (targetRow.status !== nextStatus) {
+                await supabase.from(table).update({ status: nextStatus }).eq('id', billId);
+              }
+            }
+          }
         }
-      }
 
-      window.dispatchEvent(new Event('appSettingsChanged'));
-      loadData();
+        window.dispatchEvent(new Event('appSettingsChanged'));
+        rowAnim.triggerDelete(voucher.id, filteredVouchers);
+      });
     } catch (err: any) {
       console.error("Error deleting voucher:", err);
-    } finally {
-      setLoading(false);
-      setDeleteDialog({ isOpen: false, voucher: null });
     }
+  };
+
+  const confirmRestoreRejectedVoucher = async () => {
+    const voucher = restoreDialog.voucher;
+    if (isReadOnly || !voucher) return;
+    setRestoreDialog({ isOpen: false, voucher: null });
+
+    verifyAction('Restore Rejected Voucher', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          const table = voucher.type === 'Receipt' ? 'sales_invoices' : 'purchase_bills';
+          await restoreRejectedPaymentVoucher(voucher.raw || voucher, table, getActiveCompanyId());
+          const restoredRaw = {
+            ...(voucher.raw || {}),
+            status: 'Paid',
+            items: { ...(voucher.raw?.items || {}) }
+          };
+          delete restoredRaw.items.rejection_meta;
+          if (String(restoredRaw.items.status || '').toLowerCase() === 'rejected') {
+            restoredRaw.items.status = 'Paid';
+          }
+          rowAnim.triggerEdit(voucher.id, voucher, { ...voucher, raw: restoredRaw });
+        });
+      } catch (err) {
+        console.error('Error restoring rejected voucher:', err);
+      }
+    });
+  };
+
+  const confirmMoveRejectedVoucherToRecycle = async () => {
+    const voucher = recycleDialog.voucher;
+    if (isReadOnly || !voucher) return;
+    setRecycleDialog({ isOpen: false, voucher: null });
+
+    verifyAction('Move Voucher to Recycle Bin', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          const table = voucher.type === 'Receipt' ? 'sales_invoices' : 'purchase_bills';
+          await moveRejectedToRecycleBin({
+            table,
+            record: voucher.raw || voucher,
+            explicitCid: getActiveCompanyId()
+          });
+          rowAnim.triggerDelete(voucher.id, filteredVouchers);
+        });
+      } catch (err) {
+        console.error('Error moving voucher to recycle bin:', err);
+      }
+    });
   };
 
   const filteredVouchers = vouchers.filter((v: Voucher) => {
@@ -609,13 +758,13 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
 
   const totalReceived = useMemo(() => {
     return filteredVouchers
-      .filter(v => v.type === 'Receipt')
+      .filter(v => !isRejectedRecord(v.raw) && v.type === 'Receipt')
       .reduce((sum, v) => sum + Number(v.amount || 0), 0);
   }, [filteredVouchers]);
 
   const totalPaid = useMemo(() => {
     return filteredVouchers
-      .filter(v => v.type === 'Payment')
+      .filter(v => !isRejectedRecord(v.raw) && v.type === 'Payment')
       .reduce((sum, v) => sum + Number(v.amount || 0), 0);
   }, [filteredVouchers]);
 
@@ -760,9 +909,9 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
             }
           />
         ) : (
-          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
-            <table className="w-full text-left border-collapse min-w-[850px]">
-              <thead>
+          <div ref={rowAnim.wrapperRef} className="relative overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
+            <table ref={rowAnim.tableRef} className="w-full text-left border-collapse min-w-[850px]">
+              <thead className={rowAnim.getTheadClassName()}>
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   <th className="py-3.5 px-6">Date</th>
                   <th className="py-3.5 px-6">Voucher No</th>
@@ -775,66 +924,97 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm text-slate-700 dark:text-slate-300">
-                {filteredVouchers.map((voucher) => {
+                {filteredVouchers.map((voucher, idx) => {
                   const isHighlighted = voucher.id === highlightedId;
+                  const typeColOffset = !typeFilter ? 1 : 0;
+                  const cDate = rowAnim.getColRecord(voucher, 0);
+                  const cNo = rowAnim.getColRecord(voucher, 1);
+                  const cType = rowAnim.getColRecord(voucher, 2);
+                  const cAcc = rowAnim.getColRecord(voucher, 2 + typeColOffset);
+                  const cParty = rowAnim.getColRecord(voucher, 3 + typeColOffset);
+                  const cAmt = rowAnim.getColRecord(voucher, 4 + typeColOffset);
+                  const cDesc = rowAnim.getColRecord(voucher, 5 + typeColOffset);
+                  const isRejected = isRejectedRecord(cNo.raw);
                   return (
                     <tr 
                       key={voucher.id} 
                       ref={(el) => {
+                        rowAnim.registerRowRef(voucher.id, el);
                         if (el && isHighlighted) {
                           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                         }
                       }}
-                      className={`border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer ${
-                        isHighlighted
-                          ? 'bg-blue-50/60 dark:bg-blue-950/30 text-slate-900 dark:text-white font-semibold'
-                          : ''
-                      }`}
+                      className={`border-b border-slate-100 dark:border-slate-800/80 transition-colors cursor-pointer ${
+                        isRejected
+                          ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                          : isHighlighted
+                            ? 'bg-blue-50/60 dark:bg-blue-950/30 hover:bg-blue-50/80 dark:hover:bg-blue-950/40 text-slate-900 dark:text-white font-semibold'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      } ${rowAnim.getRowClassName(voucher.id, idx, isRejected)}`}
                       onClick={() => setHighlightedId(voucher.id)}
                     >
-                      <td className="py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300">{formatDate(voucher.date)}</td>
-                      <td className="py-4 px-6 font-semibold font-mono text-sm text-slate-900 dark:text-white">{voucher.voucher_no}</td>
+                      <td className={`py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300 ${rowAnim.getColCellClass(voucher.id, 0)}`}>{formatDate(cDate.date)}</td>
+                      <td className={`py-4 px-6 font-semibold font-mono text-sm text-slate-900 dark:text-white ${rowAnim.getColCellClass(voucher.id, 1)}`}>
+                        <div className="flex items-center gap-2">
+                          <span>{cNo.voucher_no}</span>
+                          {isRejected && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60">
+                              Rejected
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       {!typeFilter && (
-                        <td className="py-4 px-6 whitespace-nowrap">
+                        <td className={`py-4 px-6 whitespace-nowrap ${rowAnim.getColCellClass(voucher.id, 2)}`}>
                           <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
-                            voucher.type === 'Receipt' 
+                            cType.type === 'Receipt' 
                               ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200/60 dark:border-emerald-900/40' 
                               : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200/60 dark:border-rose-900/40'
                           }`}>
-                            {voucher.type === 'Receipt' ? (
+                            {cType.type === 'Receipt' ? (
                               <ArrowDownCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                             ) : (
                               <ArrowUpCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
                             )}
-                            {voucher.type}
+                            {cType.type}
                           </span>
                         </td>
                       )}
-                      <td className="py-4 px-6 capitalize text-slate-700 dark:text-slate-300">{voucher.account}</td>
-                      <td className="py-4 px-6 font-bold text-slate-900 dark:text-white capitalize">{voucher.party_name}</td>
-                      <td className="py-4 px-6 text-right font-mono font-bold text-slate-900 dark:text-white text-base tabular-nums">
-                        {formatCurrency(voucher.amount)}
+                      <td className={`py-4 px-6 capitalize text-slate-700 dark:text-slate-300 ${rowAnim.getColCellClass(voucher.id, 2 + typeColOffset)}`}>{cAcc.account}</td>
+                      <td className={`py-4 px-6 font-bold text-slate-900 dark:text-white capitalize ${rowAnim.getColCellClass(voucher.id, 3 + typeColOffset)}`}>{cParty.party_name}</td>
+                      <td className={`py-4 px-6 text-right font-mono font-bold text-slate-900 dark:text-white text-base tabular-nums ${rowAnim.getColCellClass(voucher.id, 4 + typeColOffset)}`}>
+                        {formatCurrency(cAmt.amount)}
                       </td>
-                      <td className="py-4 px-6 text-slate-400 max-w-xs truncate text-xs" title={voucher.description}>
-                        {voucher.description || '—'}
+                      <td className={`py-4 px-6 text-slate-400 max-w-xs truncate text-xs ${rowAnim.getColCellClass(voucher.id, 5 + typeColOffset)}`} title={cDesc.description}>
+                        {cDesc.description || '—'}
                       </td>
                       <td className="py-4 px-6 text-center" onClick={(e) => e.stopPropagation()}>
                         <ActionMenu
-                          items={[
-                            {
-                              label: 'Edit Voucher',
-                              icon: Edit,
-                              disabled: isReadOnly,
-                              onClick: () => handleEditVoucher(voucher)
-                            },
-                            {
-                              label: 'Delete Voucher',
-                              icon: Trash2,
-                              variant: 'danger',
-                              disabled: isReadOnly,
-                              onClick: () => handleDeleteVoucher(voucher)
-                            }
-                          ]}
+                          items={
+                            isRejectedRecord(voucher.raw)
+                              ? buildRejectedActionMenuItems({
+                                  isReadOnly,
+                                  onViewDetails: () => setDetailsModalVoucher(voucher),
+                                  onViewHistory: () => setHistoryModalVoucher(voucher),
+                                  onRestoreRejection: () => setRestoreDialog({ isOpen: true, voucher }),
+                                  onMoveToRecycleBin: () => setRecycleDialog({ isOpen: true, voucher })
+                                })
+                              : [
+                                  {
+                                    label: 'Edit Voucher',
+                                    icon: Edit,
+                                    disabled: isReadOnly,
+                                    onClick: () => handleEditVoucher(voucher)
+                                  },
+                                  {
+                                    label: 'Delete Voucher',
+                                    icon: Trash2,
+                                    variant: 'danger',
+                                    disabled: isReadOnly,
+                                    onClick: () => handleDeleteVoucher(voucher)
+                                  }
+                                ]
+                          }
                         />
                       </td>
                     </tr>
@@ -842,6 +1022,12 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
                 })}
               </tbody>
             </table>
+            <TableAnimationOverlay
+              wrapperRef={rowAnim.wrapperRef}
+              tableRef={rowAnim.tableRef}
+              rowRefs={rowAnim.rowRefs}
+              animMap={rowAnim.animMap}
+            />
           </div>
         )}
       </div>
@@ -986,11 +1172,10 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
               ) : (
                 <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1 divide-y divide-slate-100 dark:divide-slate-800">
                   {partyBills.map((b: any) => {
-                    const hasDirectPayment = (Array.isArray(b.items?.payment_details) && b.items.payment_details.length > 0) ||
-                                             (Array.isArray(b.payment_details) && b.payment_details.length > 0);
-                    const isAlreadyPaid = hasDirectPayment || alreadyPaidBillIds.includes(b.id);
+                    const isAlreadyPaid = Boolean(b.isPaid);
                     const isChecked = isAlreadyPaid || selectedBillIds.includes(b.id);
                     const billNo = b.invoice_number || b.bill_number;
+                    const displayAmt = Number(b.outstanding ?? b.grand_total ?? 0);
                     return (
                       <label 
                         key={b.id} 
@@ -1014,7 +1199,7 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
                             <div className="flex items-center space-x-1.5">
                               <span className="font-semibold text-slate-900 dark:text-white font-mono">{billNo}</span>
                               {isAlreadyPaid && (
-                                <span className="px-1.5 py-0.5 text-[8px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400 rounded">
+                                <span className="px-1.5 py-0.5 text-[8px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400 border border-emerald-200">
                                   Paid
                                 </span>
                               )}
@@ -1023,7 +1208,7 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
                           </div>
                         </div>
                         <span className="font-bold font-mono text-slate-950 dark:text-white">
-                          {formatCurrency(Number(b.grand_total) || 0)}
+                          {formatCurrency(isAlreadyPaid ? Number(b.grand_total || 0) : displayAmt)}
                         </span>
                       </label>
                     );
@@ -1083,6 +1268,40 @@ const Payments: React.FC<PaymentsProps> = ({ typeFilter }) => {
         onConfirm={confirmDelete}
         title={`Delete ${deleteDialog.voucher?.type || 'Voucher'}`}
         message={`Are you sure you want to permanently delete this ${deleteDialog.voucher?.type || 'voucher'}? This action is irreversible.`}
+      />
+
+      <ConfirmDialog
+        isOpen={restoreDialog.isOpen}
+        onClose={() => setRestoreDialog({ isOpen: false, voucher: null })}
+        onConfirm={confirmRestoreRejectedVoucher}
+        title={`Restore Rejected ${restoreDialog.voucher?.type || 'Voucher'}`}
+        confirmLabel="Restore Rejection"
+        variant="success"
+        message={`Restore ${restoreDialog.voucher?.voucher_no}? This will re-activate the voucher and re-sync it to the Cashbook.`}
+      />
+
+      <ConfirmDialog
+        isOpen={recycleDialog.isOpen}
+        onClose={() => setRecycleDialog({ isOpen: false, voucher: null })}
+        onConfirm={confirmMoveRejectedVoucherToRecycle}
+        title="Move to Recycle Bin"
+        confirmLabel="Move to Recycle Bin"
+        variant="danger"
+        message={`Move rejected voucher ${recycleDialog.voucher?.voucher_no} to the Recycle Bin? You can recover it later from Settings → Recycle Bin.`}
+      />
+
+      <RejectedEntryDetailsModal
+        isOpen={!!detailsModalVoucher}
+        onClose={() => setDetailsModalVoucher(null)}
+        record={detailsModalVoucher}
+        recordType="voucher"
+      />
+
+      <RejectedEntryHistoryModal
+        isOpen={!!historyModalVoucher}
+        onClose={() => setHistoryModalVoucher(null)}
+        record={historyModalVoucher}
+        recordType="voucher"
       />
     </div>
   );

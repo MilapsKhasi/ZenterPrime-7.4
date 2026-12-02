@@ -25,7 +25,7 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
   const draftKey = `stock_${cid}_${initialData?.id || 'new'}`;
 
   const [formData, setFormData] = useState<any>({
-      name: '', sku: '', unit: 'PCS', hsn: '', rate: 0, selling_price: 0, in_stock: 0, description: '', tax_rate: 18, kg_per_bag: 0
+      name: '', alias: '', sku: '', unit: 'PCS', hsn: '', rate: 0, selling_price: 0, in_stock: 0, description: '', tax_rate: 18, kg_per_bag: 0
   });
 
   const currencySymbol = CURRENCIES[getAppSettings().currency as keyof typeof CURRENCIES]?.symbol || '₹';
@@ -35,11 +35,12 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
   useEffect(() => {
     const savedDraft = getDraft(draftKey);
     if (savedDraft) {
-      setFormData(savedDraft);
+      setFormData({ alias: '', ...savedDraft });
       setIsDraftRestored(true);
     } else if (initialData) {
       setFormData({ 
         name: initialData.name || '',
+        alias: initialData.alias || '',
         sku: initialData.sku || '',
         unit: initialData.unit || 'PCS',
         hsn: initialData.hsn || '',
@@ -65,7 +66,7 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
   // Auto-save draft
   useEffect(() => {
     if (!cid) return;
-    if (formData.name?.trim() || formData.sku?.trim() || formData.hsn?.trim() || formData.rate > 0 || formData.selling_price > 0) {
+    if (formData.name?.trim() || formData.alias?.trim() || formData.sku?.trim() || formData.hsn?.trim() || formData.rate > 0 || formData.selling_price > 0) {
       saveDraft(draftKey, formData);
     }
   }, [formData, draftKey, cid]);
@@ -103,12 +104,15 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
           finalMasterId = await createNewMasterId(cid, 'stock_items');
         }
 
+        const trimmedAlias = typeof formData.alias === 'string' ? formData.alias.trim() : '';
+
         const storageData = { 
           ...formData, 
           ...(initialData?.id ? { id: initialData.id } : {}),
           master_id: finalMasterId,
           previous_names: updatedPrevNames,
           name: newName,
+          alias: trimmedAlias || null,
           rate: toStorageValue(formData.rate), 
           selling_price: toStorageValue(formData.selling_price),
           in_stock: toStorageValue(formData.in_stock),
@@ -174,7 +178,7 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
         setIsDraftRestored(false);
         if (isSaveAndNew) {
           setFormData({
-            name: '', sku: '', unit: 'PCS', hsn: '', rate: 0, selling_price: 0, in_stock: 0, description: '', tax_rate: 18, kg_per_bag: 0
+            name: '', alias: '', sku: '', unit: 'PCS', hsn: '', rate: 0, selling_price: 0, in_stock: 0, description: '', tax_rate: 18, kg_per_bag: 0
           });
           setTimeout(() => firstInputRef.current?.focus(), 100);
         }
@@ -191,6 +195,7 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
     if (initialData) {
       setFormData({
         name: initialData.name || '',
+        alias: initialData.alias || '',
         sku: initialData.sku || '',
         unit: initialData.unit || 'PCS',
         hsn: initialData.hsn || '',
@@ -203,7 +208,7 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
       });
     } else {
       setFormData({
-        name: '', sku: '', unit: 'PCS', hsn: '', rate: 0, selling_price: 0, in_stock: 0, description: '', tax_rate: 18, kg_per_bag: 0
+        name: '', alias: '', sku: '', unit: 'PCS', hsn: '', rate: 0, selling_price: 0, in_stock: 0, description: '', tax_rate: 18, kg_per_bag: 0
       });
     }
   };
@@ -237,9 +242,9 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
           </div>
         )}
 
-        {/* Primary Item Info: Item Name, SKU / Code, HSN Code */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="space-y-1.5 sm:col-span-2">
+        {/* Primary Item Info: Item Name, Alias, SKU / Code, HSN Code */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+          <div className="space-y-1.5 sm:col-span-2 lg:col-span-2">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Item Name
             </label>
@@ -251,6 +256,19 @@ const StockForm: React.FC<StockFormProps> = ({ initialData, onSubmit, onCancel, 
               onChange={(e) => handleInputChange('name', e.target.value)}
               placeholder="e.g. PREMIUM RICE"
               className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-primary uppercase"
+            />
+          </div>
+
+          <div className="space-y-1.5 sm:col-span-2 lg:col-span-2">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Alias <span className="text-slate-400 dark:text-slate-500 font-normal">(Optional)</span>
+            </label>
+            <input
+              type="text"
+              value={toDisplayValue(formData.alias)}
+              onChange={(e) => handleInputChange('alias', e.target.value)}
+              placeholder="e.g. Chawal, Common / Regional Name"
+              className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-primary"
             />
           </div>
 

@@ -1,8 +1,9 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Search, Loader2, Edit, Trash2, Plus, Printer, FileText, Lock, ArrowDownCircle } from 'lucide-react';
-import { formatDate, formatCurrency, getActiveCompanyId, normalizeBill, unsyncTransactionFromCashbook, syncInvoiceItemsToItemsTable } from '../utils/helpers';
+import { Search, Loader2, Edit, XCircle, Plus, Printer, FileText, Lock, ArrowDownCircle } from 'lucide-react';
+import { formatDate, formatCurrency, getActiveCompanyId, normalizeBill, syncInvoiceItemsToItemsTable, isRejectedRecord, getLinkedPaymentStatus, sortTransactionsNewestFirst } from '../utils/helpers';
+import { rejectSalesInvoice, restoreRejectedSalesInvoice, moveRejectedToRecycleBin } from '../utils/rejectionHelper';
 import Modal from '../components/Modal';
 import SalesInvoiceForm from '../components/SalesInvoiceForm';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -11,12 +12,14 @@ import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
 import SectionIcon from '../components/SectionIcon';
 import { supabase } from '../lib/supabase';
-import { runAccountingTransaction } from '../lib/offlineTransaction';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
-import { ActionMenu, ActionMenuItem } from '../components/ActionMenu';
+import { ActionMenu } from '../components/ActionMenu';
+import { RejectedEntryDetailsModal, RejectedEntryHistoryModal, buildRejectedActionMenuItems } from '../components/RejectedEntryModals';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useRowAnimations } from '../hooks/useRowAnimations';
+import { TableAnimationOverlay } from '../components/TableAnimationOverlay';
 
 const Sales = () => {
   const location = useLocation();
@@ -52,17 +55,22 @@ const Sales = () => {
     }
   }, [location.state]);
 
-  // Automatically open the target invoice modal when loaded
+  // Automatically open the target invoice modal when loaded (never for rejected entries)
   useEffect(() => {
     if (!loading && invoices.length > 0 && (location.state?.highlightedId || location.state?.selectedItem?.id)) {
       const targetId = location.state.highlightedId || location.state.selectedItem?.id;
       const found = invoices.find(inv => inv.id === targetId);
       if (found) {
-        setEditingInvoice(found);
-        setIsModalOpen(true);
+        if (!isRejectedRecord(found)) {
+          setEditingInvoice(found);
+          setIsModalOpen(true);
+        }
       } else if (location.state.selectedItem) {
-        setEditingInvoice(normalizeBill(location.state.selectedItem));
-        setIsModalOpen(true);
+        const normalized = normalizeBill(location.state.selectedItem);
+        if (normalized && !isRejectedRecord(normalized)) {
+          setEditingInvoice(normalized);
+          setIsModalOpen(true);
+        }
       }
     }
   }, [loading, invoices, location.state]);
@@ -75,31 +83,82 @@ const Sales = () => {
     isOpen: false,
     invoice: null
   });
+  const [restoreDialog, setRestoreDialog] = useState<{ isOpen: boolean; invoice: any | null }>({
+    isOpen: false,
+    invoice: null
+  });
+  const [recycleDialog, setRecycleDialog] = useState<{ isOpen: boolean; invoice: any | null }>({
+    isOpen: false,
+    invoice: null
+  });
+  const [detailsModalInvoice, setDetailsModalInvoice] = useState<any | null>(null);
+  const [historyModalInvoice, setHistoryModalInvoice] = useState<any | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dateFilterRef = useRef<DateFilterHandle>(null);
   const newSaleBtnRef = useRef<HTMLButtonElement>(null);
+  const modalBusyRef = useRef(false);
+  modalBusyRef.current = isModalOpen || Boolean(settlePayment?.isOpen);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadDataRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
+  const rowAnim = useRowAnimations<any>({
+    setItems: setInvoices,
+    onSilentSync: () => loadDataRef.current({ silent: true }),
+  });
+
+  const loadData = async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setLoading(true);
+    }
     const cid = getActiveCompanyId();
-    if (!cid) return;
+    if (!cid) {
+      if (!options?.silent) setLoading(false);
+      return;
+    }
     
     try {
-      let query = supabase.from('sales_invoices')
+      const { data, error } = await supabase
+        .from('sales_invoices')
         .select('*')
         .eq('company_id', cid)
-        .eq('is_deleted', false);
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false })
+        .order('date', { ascending: false });
 
-      if (dateRange.startDate && dateRange.endDate) {
-        query = query.gte('date', dateRange.startDate).lte('date', dateRange.endDate);
-      }
-      const { data, error } = await query.order('date', { ascending: false });
-      
       if (error) throw error;
-      
-      const normalizedData = (data || []).map(normalizeBill).filter((b: any) => b && !b.items_raw?.is_payment_voucher);
-      setInvoices(normalizedData);
+
+      const allRows = (data || []).map((row: any) => {
+        const norm = normalizeBill(row);
+        return norm ? { ...norm, type: 'Sale' } : null;
+      }).filter(Boolean) as any[];
+
+      const activePaymentVouchers = allRows.filter(
+        (row: any) => !isRejectedRecord(row) && row.items_raw?.is_payment_voucher === true
+      );
+
+      const dateFilteredInvoices = allRows.filter((b: any) => {
+        if (b.items_raw?.is_payment_voucher) return false;
+        if (dateRange.startDate && dateRange.endDate) {
+          return b.date >= dateRange.startDate && b.date <= dateRange.endDate;
+        }
+        return true;
+      });
+
+      const computedInvoices = dateFilteredInvoices.map((inv: any) => {
+        const paymentStatus = getLinkedPaymentStatus(inv, activePaymentVouchers);
+        return {
+          ...inv,
+          totalPaid: paymentStatus.totalPaid,
+          outstanding: paymentStatus.outstanding,
+          status: paymentStatus.status
+        };
+      });
+
+      if (options?.silent && rowAnim.queueSilentSyncIfAnimating()) {
+        return;
+      }
+
+      setInvoices(sortTransactionsNewestFirst(computedInvoices));
 
       // Sync items from sales_invoices into the stock_items table once per invoice
       syncInvoiceItemsToItemsTable(data || [], cid).catch(err => {
@@ -108,13 +167,19 @@ const Sales = () => {
     } catch (err: any) {
       console.error("Error loading sales:", err.message || err);
     } finally {
-      setLoading(false);
+      if (!options?.silent) {
+        setLoading(false);
+      }
     }
   };
+  loadDataRef.current = loadData;
 
   useEffect(() => {
     loadData();
-    const handleRefresh = () => loadData();
+    const handleRefresh = () => {
+      if (modalBusyRef.current || rowAnim.queueSilentSyncIfAnimating()) return;
+      loadData({ silent: true });
+    };
     window.addEventListener('appSettingsChanged', handleRefresh);
     return () => window.removeEventListener('appSettingsChanged', handleRefresh);
   }, [dateRange]);
@@ -130,25 +195,80 @@ const Sales = () => {
     if (headerFocusIdx === 2) newSaleBtnRef.current?.focus();
   }, [headerFocusIdx]);
 
-  const confirmDelete = async () => {
+  const confirmReject = async () => {
     if (!deleteDialog.invoice) return;
     const inv = deleteDialog.invoice;
     setDeleteDialog({ isOpen: false, invoice: null });
+    if (isRejectedRecord(inv)) return;
 
-    verifyAction('Delete Sales Invoice', async () => {
+    verifyAction('Reject Sales Invoice', async () => {
       try {
-        await runAccountingTransaction(
-          { operationType: 'sales_invoice_delete', workspaceId: getActiveCompanyId() },
-          async () => {
-            const { error } = await supabase.from('sales_invoices').update({ is_deleted: true }).eq('id', inv.id);
-            if (error) throw error;
-            await unsyncTransactionFromCashbook(inv);
-          }
-        );
-        loadData();
-        window.dispatchEvent(new Event('appSettingsChanged'));
+        await rowAnim.withLocalMutation(async () => {
+          await rejectSalesInvoice(inv, getActiveCompanyId());
+          rowAnim.triggerReject(inv.id, {
+            status: 'Rejected',
+            items_raw: {
+              ...(inv.items_raw || {}),
+              status: 'Rejected',
+              rejection_meta: {
+                ...(inv.items_raw?.rejection_meta || {}),
+                rejectedAt: new Date().toISOString(),
+                previousStatus: inv.status || 'Pending',
+              },
+            },
+          });
+        });
       } catch (err) {
-        console.error('Error deleting sales invoice:', err);
+        console.error('Error rejecting sales invoice:', err);
+      }
+    });
+  };
+
+  const confirmRestoreRejection = async () => {
+    if (isReadOnly || !restoreDialog.invoice) return;
+    const inv = restoreDialog.invoice;
+    setRestoreDialog({ isOpen: false, invoice: null });
+
+    verifyAction('Restore Rejected Invoice', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          await restoreRejectedSalesInvoice(inv, getActiveCompanyId());
+          const prevStatus = inv.items_raw?.rejection_meta?.previousStatus;
+          const nextStatus = prevStatus && prevStatus !== 'Rejected' ? prevStatus : 'Pending';
+          const cleanedRaw = { ...(inv.items_raw || {}) };
+          delete cleanedRaw.rejection_meta;
+          if (String(cleanedRaw.status || '').toLowerCase() === 'rejected') {
+            cleanedRaw.status = nextStatus;
+          }
+          rowAnim.triggerEdit(inv.id, inv, {
+            ...inv,
+            status: nextStatus,
+            items_raw: cleanedRaw,
+          });
+        });
+      } catch (err) {
+        console.error('Error restoring rejected invoice:', err);
+      }
+    });
+  };
+
+  const confirmMoveToRecycleBin = async () => {
+    if (isReadOnly || !recycleDialog.invoice) return;
+    const inv = recycleDialog.invoice;
+    setRecycleDialog({ isOpen: false, invoice: null });
+
+    verifyAction('Move Invoice to Recycle Bin', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          await moveRejectedToRecycleBin({
+            table: 'sales_invoices',
+            record: inv,
+            explicitCid: getActiveCompanyId()
+          });
+          rowAnim.triggerDelete(inv.id, filtered);
+        });
+      } catch (err) {
+        console.error('Error moving rejected invoice to recycle bin:', err);
       }
     });
   };
@@ -216,18 +336,21 @@ const Sales = () => {
         else if (e.key === 'E' || e.key === 'e') {
           if (selectedRowIdx !== null && filtered[selectedRowIdx]) {
             e.preventDefault();
-            setEditingInvoice(filtered[selectedRowIdx]);
-            setIsModalOpen(true);
+            if (!isRejectedRecord(filtered[selectedRowIdx]) && !isReadOnly) {
+              setEditingInvoice(filtered[selectedRowIdx]);
+              setIsModalOpen(true);
+            }
           }
         } 
         else if (e.key === 'D' || e.key === 'd') {
           if (selectedRowIdx !== null && filtered[selectedRowIdx]) {
             e.preventDefault();
             const inv = filtered[selectedRowIdx];
+            if (isRejectedRecord(inv) || isReadOnly) return;
             if (!deleteDialog.isOpen) {
               setDeleteDialog({ isOpen: true, invoice: inv });
             } else {
-              confirmDelete();
+              confirmReject();
             }
           }
         }
@@ -236,20 +359,80 @@ const Sales = () => {
 
     window.addEventListener('keydown', handleKeys);
     return () => window.removeEventListener('keydown', handleKeys);
-  }, [filtered, selectedRowIdx, deleteDialog, headerFocusIdx, isModalOpen, lastShiftNTime]);
+  }, [filtered, selectedRowIdx, deleteDialog, headerFocusIdx, isModalOpen, lastShiftNTime, isReadOnly]);
 
   return (
     <div className="space-y-6">
-      <Modal isOpen={isModalOpen} onClose={() => { setIsModalOpen(false); setEditingInvoice(null); }} title={editingInvoice ? "Update Sale Invoice" : "Generate Sale Invoice"} maxWidth="max-w-5xl">
-        <SalesInvoiceForm initialData={editingInvoice} onSubmit={(inv, shouldPrint, isSaveAndNew) => { if (!isSaveAndNew) { setIsModalOpen(false); setEditingInvoice(null); } loadData(); if (shouldPrint && inv) setPrintModalInvoice(inv); }} onCancel={() => { setIsModalOpen(false); setEditingInvoice(null); }} />
+      <Modal isOpen={isModalOpen} onClose={() => { setIsModalOpen(false); setEditingInvoice(null); }} title={editingInvoice ? "Update Sale Invoice" : "Generate Sale Invoice"} maxWidth="max-w-7xl">
+        <SalesInvoiceForm
+          initialData={editingInvoice}
+          onSubmit={(inv, shouldPrint, isSaveAndNew) => {
+            const targetEditing = editingInvoice;
+            if (!isSaveAndNew) {
+              setIsModalOpen(false);
+              setEditingInvoice(null);
+            }
+            rowAnim.markMutationSuppress(1500);
+            const normalized = normalizeBill({ ...inv, type: 'Sale' });
+            if (normalized) {
+              const grandTotal = Number(normalized.grand_total || 0);
+              const totalPaid = normalized.status === 'Paid' ? grandTotal : Number(targetEditing?.totalPaid || 0);
+              const outstanding = normalized.status === 'Paid' ? 0 : Math.max(0, grandTotal - totalPaid);
+              const fullRow = { ...normalized, type: 'Sale', totalPaid, outstanding };
+              if (targetEditing?.id) {
+                const prevRow = invoices.find((r) => String(r.id) === String(targetEditing.id)) || targetEditing;
+                rowAnim.triggerEdit(fullRow.id, prevRow, fullRow);
+              } else {
+                rowAnim.triggerAdd(fullRow);
+              }
+            }
+            if (shouldPrint && inv) setPrintModalInvoice(inv);
+          }}
+          onCancel={() => { setIsModalOpen(false); setEditingInvoice(null); }}
+        />
       </Modal>
 
       <ConfirmDialog 
         isOpen={deleteDialog.isOpen} 
         onClose={() => setDeleteDialog({ isOpen: false, invoice: null })} 
-        onConfirm={confirmDelete} 
-        title="Delete Invoice" 
-        message={`Permanently archive sale invoice ${deleteDialog.invoice?.invoice_number}? (Press Shift + D again to confirm, or Esc to cancel)`} 
+        onConfirm={confirmReject} 
+        title="Reject Invoice" 
+        confirmLabel="Reject"
+        message={`Reject sale invoice ${deleteDialog.invoice?.invoice_number}? It will remain in the list as Rejected, lock edits/printing/payments, and reverse stock quantities and linked receipts. (Press Shift + D again to confirm, or Esc to cancel)`} 
+      />
+
+      <ConfirmDialog
+        isOpen={restoreDialog.isOpen}
+        onClose={() => setRestoreDialog({ isOpen: false, invoice: null })}
+        onConfirm={confirmRestoreRejection}
+        title="Restore Rejected Invoice"
+        confirmLabel="Restore Rejection"
+        variant="success"
+        message={`Restore sale invoice ${restoreDialog.invoice?.invoice_number}? This will reverse the rejection, re-apply invoice stock outward quantities, and restore any linked receipt vouchers & cashbook entries.`}
+      />
+
+      <ConfirmDialog
+        isOpen={recycleDialog.isOpen}
+        onClose={() => setRecycleDialog({ isOpen: false, invoice: null })}
+        onConfirm={confirmMoveToRecycleBin}
+        title="Move to Recycle Bin"
+        confirmLabel="Move to Recycle Bin"
+        variant="danger"
+        message={`Move rejected invoice ${recycleDialog.invoice?.invoice_number} to the Recycle Bin? You can still recover it later from Settings → Recycle Bin.`}
+      />
+
+      <RejectedEntryDetailsModal
+        isOpen={!!detailsModalInvoice}
+        onClose={() => setDetailsModalInvoice(null)}
+        record={detailsModalInvoice}
+        recordType="invoice"
+      />
+
+      <RejectedEntryHistoryModal
+        isOpen={!!historyModalInvoice}
+        onClose={() => setHistoryModalInvoice(null)}
+        record={historyModalInvoice}
+        recordType="invoice"
       />
 
       <PageHeader
@@ -302,7 +485,7 @@ const Sales = () => {
             <div>
               <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest block">Total Revenue</p>
               <p className="text-xl font-bold font-mono text-slate-900 dark:text-white mt-1">
-                {formatCurrency(filtered.reduce((acc, i) => acc + Number(i.grand_total || 0), 0))}
+                {formatCurrency(filtered.filter(i => !isRejectedRecord(i)).reduce((acc, i) => acc + Number(i.grand_total || 0), 0))}
               </p>
             </div>
             <SectionIcon icon={FileText} className="text-emerald-600 dark:text-emerald-400" size={20} />
@@ -321,9 +504,9 @@ const Sales = () => {
             onAction={() => { setEditingInvoice(null); setIsModalOpen(true); }} 
           />
         ) : (
-          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
-            <table className="w-full text-left border-collapse min-w-[800px]">
-               <thead>
+          <div ref={rowAnim.wrapperRef} className="relative overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
+            <table ref={rowAnim.tableRef} className="w-full text-left border-collapse min-w-[800px]">
+               <thead className={rowAnim.getTheadClassName()}>
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   <th className="py-3.5 px-6 w-12 text-center border-r border-slate-200 dark:border-slate-700 bg-amber-100/70 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300">Sr</th>
                   <th className="py-3.5 px-6">Date</th>
@@ -332,76 +515,121 @@ const Sales = () => {
                   <th className="py-3.5 px-6 text-right">Taxable</th>
                   <th className="py-3.5 px-6 text-right">GST</th>
                   <th className="py-3.5 px-6 text-right">Net Total</th>
+                  <th className="py-3.5 px-6 text-center">Status</th>
                   <th className="py-3.5 px-6 text-center w-24">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm text-slate-700 dark:text-slate-300">
                 {filtered.map((inv, i) => {
                   const isHighlighted = inv.id === highlightedId;
+                  const c1 = rowAnim.getColRecord(inv, 1);
+                  const c2 = rowAnim.getColRecord(inv, 2);
+                  const c3 = rowAnim.getColRecord(inv, 3);
+                  const c4 = rowAnim.getColRecord(inv, 4);
+                  const c5 = rowAnim.getColRecord(inv, 5);
+                  const c6 = rowAnim.getColRecord(inv, 6);
+                  const c7 = rowAnim.getColRecord(inv, 7);
+                  const isRejected = c7.status === 'Rejected' || isRejectedRecord(c7);
+                  const isPaid = !isRejected && c7.status === 'Paid';
                   return (
                     <tr 
                       key={inv.id} 
                       ref={(el) => {
+                        rowAnim.registerRowRef(inv.id, el);
                         if (el && isHighlighted) {
                           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                         }
                       }}
-                      className={`border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer ${
-                        isHighlighted || selectedRowIdx === i
+                      className={`border-b border-slate-100 dark:border-slate-800/80 transition-colors cursor-pointer ${
+                        isRejected
+                          ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                          : isHighlighted || selectedRowIdx === i
                           ? 'bg-blue-50/60 dark:bg-blue-950/30 text-slate-900 dark:text-white font-semibold'
-                          : ''
-                      }`}
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      } ${rowAnim.getRowClassName(inv.id, i, isRejected)}`}
                       onClick={() => { setSelectedRowIdx(i); setHighlightedId(inv.id); }}
                     >
-                      <td className={`py-4 px-6 text-center font-mono text-xs border-r border-slate-100 dark:border-slate-800 ${isHighlighted || selectedRowIdx === i ? 'text-blue-600 dark:text-blue-400 font-bold bg-blue-100/50 dark:bg-blue-900/40' : 'text-slate-400'}`}>{i + 1}</td>
-                      <td className="py-4 px-6 font-mono text-sm">{formatDate(inv.date)}</td>
-                      <td className="py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300">{inv.invoice_number || inv.bill_number || '-'}</td>
-                      <td className="py-4 px-6 font-bold text-slate-900 dark:text-white capitalize text-sm">{inv.customer_name || inv.vendor_name || '-'}</td>
-                      <td className="py-4 px-6 text-right font-mono text-slate-600 dark:text-slate-400 text-sm">{formatCurrency(inv.total_without_gst)}</td>
-                      <td className="py-4 px-6 text-right font-mono text-slate-600 dark:text-slate-400 text-sm">{formatCurrency(inv.total_gst)}</td>
-                      <td className="py-4 px-6 text-right font-mono font-bold text-slate-900 dark:text-white text-base tabular-nums">{formatCurrency(inv.grand_total)}</td>
+                      <td className={`py-4 px-6 text-center font-mono text-xs border-r border-slate-100 dark:border-slate-800 ${
+                        isRejected
+                          ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                          : isHighlighted || selectedRowIdx === i
+                          ? 'text-blue-600 dark:text-blue-400 font-bold bg-blue-100/50 dark:bg-blue-900/40'
+                          : 'text-slate-400'
+                      }`}>{rowAnim.getDisplaySr(i)}</td>
+                      <td className={`py-4 px-6 font-mono text-sm ${rowAnim.getColCellClass(inv.id, 1)}`}>{formatDate(c1.date)}</td>
+                      <td className={`py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300 ${rowAnim.getColCellClass(inv.id, 2)}`}>{c2.invoice_number || c2.bill_number || '-'}</td>
+                      <td className={`py-4 px-6 font-bold text-slate-900 dark:text-white capitalize text-sm ${rowAnim.getColCellClass(inv.id, 3)}`}>{c3.customer_name || c3.vendor_name || '-'}</td>
+                      <td className={`py-4 px-6 text-right font-mono text-slate-600 dark:text-slate-400 text-sm ${rowAnim.getColCellClass(inv.id, 4)}`}>{formatCurrency(c4.total_without_gst)}</td>
+                      <td className={`py-4 px-6 text-right font-mono text-slate-600 dark:text-slate-400 text-sm ${rowAnim.getColCellClass(inv.id, 5)}`}>{formatCurrency(c5.total_gst)}</td>
+                      <td className={`py-4 px-6 text-right font-mono font-bold text-slate-900 dark:text-white text-base tabular-nums ${rowAnim.getColCellClass(inv.id, 6)}`}>{formatCurrency(c6.grand_total)}</td>
+                      <td className={`py-4 px-6 text-center whitespace-nowrap ${rowAnim.getColCellClass(inv.id, 7)}`}>
+                        {isRejected ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-xs font-semibold border border-rose-200 dark:border-rose-800">
+                            Rejected
+                          </span>
+                        ) : isPaid ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-xs font-semibold border border-emerald-200/60 dark:border-emerald-900/40">
+                            Paid
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 text-xs font-semibold border border-amber-200/60 dark:border-amber-900/40">
+                            Pending
+                          </span>
+                        )}
+                      </td>
                       <td className="py-4 px-6 text-center" onClick={(e) => e.stopPropagation()}>
                         <ActionMenu
-                          items={[
-                            {
-                              label: 'Settle Payment',
-                              icon: ArrowDownCircle,
-                              variant: 'success',
-                              onClick: () => {
-                                setSettlePayment({
-                                  isOpen: true,
-                                  partyName: inv.vendor_name || inv.customer_name || '',
-                                  billId: inv.id,
-                                  amount: Number(inv.grand_total || 0)
-                                });
-                              }
-                            },
-                            {
-                              label: 'Edit Invoice',
-                              icon: Edit,
-                              disabled: isReadOnly,
-                              onClick: () => {
-                                setEditingInvoice(inv);
-                                setIsModalOpen(true);
-                              }
-                            },
-                            {
-                              label: 'Print Invoice',
-                              icon: Printer,
-                              onClick: () => {
-                                verifyAction('Print Invoice', () => setPrintModalInvoice(inv));
-                              }
-                            },
-                            {
-                              label: 'Delete Invoice',
-                              icon: Trash2,
-                              variant: 'danger',
-                              disabled: isReadOnly,
-                              onClick: () => {
-                                verifyAction('Delete Invoice', () => setDeleteDialog({ isOpen: true, invoice: inv }));
-                              }
-                            }
-                          ]}
+                          items={
+                            isRejected
+                              ? buildRejectedActionMenuItems({
+                                  isReadOnly,
+                                  onViewDetails: () => setDetailsModalInvoice(inv),
+                                  onViewHistory: () => setHistoryModalInvoice(inv),
+                                  onRestoreRejection: () => setRestoreDialog({ isOpen: true, invoice: inv }),
+                                  onMoveToRecycleBin: () => setRecycleDialog({ isOpen: true, invoice: inv })
+                                })
+                              : [
+                                  {
+                                    label: 'Settle Payment',
+                                    icon: ArrowDownCircle,
+                                    variant: 'success',
+                                    disabled: isReadOnly,
+                                    onClick: () => {
+                                      setSettlePayment({
+                                        isOpen: true,
+                                        partyName: inv.vendor_name || inv.customer_name || '',
+                                        billId: inv.id,
+                                        amount: Number(inv.outstanding ?? inv.grand_total ?? 0)
+                                      });
+                                    }
+                                  },
+                                  {
+                                    label: 'Edit Invoice',
+                                    icon: Edit,
+                                    disabled: isReadOnly,
+                                    onClick: () => {
+                                      setEditingInvoice(inv);
+                                      setIsModalOpen(true);
+                                    }
+                                  },
+                                  {
+                                    label: 'Print Invoice',
+                                    icon: Printer,
+                                    onClick: () => {
+                                      verifyAction('Print Invoice', () => setPrintModalInvoice(inv));
+                                    }
+                                  },
+                                  {
+                                    label: 'Reject Invoice',
+                                    icon: XCircle,
+                                    variant: 'danger',
+                                    disabled: isReadOnly,
+                                    onClick: () => {
+                                      verifyAction('Reject Invoice', () => setDeleteDialog({ isOpen: true, invoice: inv }));
+                                    }
+                                  }
+                                ]
+                          }
                         />
                       </td>
                     </tr>
@@ -409,6 +637,12 @@ const Sales = () => {
                 })}
               </tbody>
             </table>
+            <TableAnimationOverlay
+              wrapperRef={rowAnim.wrapperRef}
+              tableRef={rowAnim.tableRef}
+              rowRefs={rowAnim.rowRefs}
+              animMap={rowAnim.animMap}
+            />
           </div>
         )}
       </div>
@@ -427,9 +661,26 @@ const Sales = () => {
           initialPartyName={settlePayment.partyName}
           initialBillId={settlePayment.billId}
           initialAmount={settlePayment.amount}
-          onSuccess={() => {
+          onSuccess={(result) => {
+            const targetId = settlePayment.billId;
             setSettlePayment(null);
-            loadData();
+            rowAnim.markMutationSuppress(2300);
+            const affectedIds = (result?.linkedBillIds && result.linkedBillIds.length > 0)
+              ? result.linkedBillIds
+              : [targetId];
+            affectedIds.forEach((bid) => {
+              const row = invoices.find((r) => String(r.id) === String(bid));
+              if (!row) return;
+              const info = result?.updatedStatuses?.[bid];
+              const nextStatus = info?.status || 'Paid';
+              const nextPaid = info?.totalPaid ?? Number(row.grand_total || 0);
+              const nextOut = info?.outstanding ?? 0;
+              if (nextStatus === 'Paid') {
+                rowAnim.triggerSettle(bid, { status: 'Paid', totalPaid: nextPaid, outstanding: nextOut });
+              } else {
+                rowAnim.triggerEdit(bid, row, { ...row, status: nextStatus, totalPaid: nextPaid, outstanding: nextOut });
+              }
+            });
           }}
         />
       )}

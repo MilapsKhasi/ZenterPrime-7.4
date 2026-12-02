@@ -15,6 +15,7 @@ interface ElectronDeviceSecurityAPI {
     supabaseUrl: string;
     supabaseAnonKey: string;
     browser_verification_key?: string | null;
+    offlineHint?: boolean;
   }) => Promise<any>;
   verifyPin: (payload: {
     token: string;
@@ -45,6 +46,42 @@ interface ElectronDeviceSecurityAPI {
   }) => Promise<{ success: boolean; message?: string; error?: string }>;
 }
 
+interface ElectronLicenseAPI {
+  status: (payload: {
+    token: string;
+    supabaseUrl: string;
+    supabaseAnonKey: string;
+    deviceFingerprint?: string;
+    deviceName?: string;
+    offlineHint?: boolean;
+  }) => Promise<any>;
+  activate: (payload: {
+    token: string;
+    supabaseUrl: string;
+    supabaseAnonKey: string;
+    licenseKey: string;
+    deviceFingerprint?: string;
+    deviceName?: string;
+    forceTransfer?: boolean;
+  }) => Promise<any>;
+  heartbeat: (payload: {
+    token: string;
+    supabaseUrl: string;
+    supabaseAnonKey: string;
+    deviceFingerprint?: string;
+    deviceName?: string;
+  }) => Promise<any>;
+  transfer: (payload: {
+    token: string;
+    supabaseUrl: string;
+    supabaseAnonKey: string;
+    deviceFingerprint?: string;
+    deviceName?: string;
+    releaseDeviceId?: string | null;
+  }) => Promise<any>;
+  clearCache: (payload?: { userId?: string }) => Promise<{ success: boolean }>;
+}
+
 interface ElectronAPI {
   isElectron: boolean;
   platform: string;
@@ -55,6 +92,7 @@ interface ElectronAPI {
   maximize: () => void;
   close: () => void;
   deviceSecurity?: ElectronDeviceSecurityAPI;
+  license?: ElectronLicenseAPI;
 }
 
 interface Window {

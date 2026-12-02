@@ -562,7 +562,7 @@ export async function handleEnrollPin(req: ApiRequest, res: ApiResponse): Promis
         try {
           const { data: metaRow } = await userClient
             .from('profiles')
-            .select('trial_start, trial_end, created_at, license_type')
+            .select('*')
             .eq('id', userId)
             .maybeSingle();
           meta = metaRow;
@@ -571,35 +571,71 @@ export async function handleEnrollPin(req: ApiRequest, res: ApiResponse): Promis
         const now = new Date();
         const trialStart = now.toISOString();
         const finalStart = meta?.created_at || meta?.trial_start || trialStart;
-        const finalEnd = new Date(new Date(finalStart).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
+        const finalEnd =
+          meta?.trial_end ||
+          new Date(new Date(finalStart).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
-        const upsertPayload: Record<string, any> = {
+        const rawDevFlag = meta?.is_developer;
+        const isDevFlag =
+          rawDevFlag === true ||
+          rawDevFlag === 1 ||
+          (typeof rawDevFlag === 'string' &&
+            ['true', 'yes', 'y', 't', '1'].includes(rawDevFlag.trim().toLowerCase()));
+        const isDevProfile =
+          isDevFlag ||
+          String(meta?.license_type || '').trim().toLowerCase() === 'developer';
+        const existingLicenseType = meta?.license_type || 'evaluation';
+        const isPaidOrDevType =
+          isDevProfile ||
+          ['developer', 'standard', 'advanced', 'professional'].includes(
+            String(existingLicenseType).trim().toLowerCase()
+          );
+        const preservedStatus = isDevProfile
+          ? 'active'
+          : isPaidOrDevType && meta?.license_status
+          ? meta.license_status
+          : meta?.license_status || (new Date(finalEnd).getTime() > Date.now() ? 'active' : 'expired');
+
+        const basePayload: Record<string, any> = {
           id: userId,
-          full_name: (email || '').split('@')[0] || 'User',
+          full_name: meta?.full_name || (email || '').split('@')[0] || 'User',
           z_pin: encodedPinRecord,
+          license_type: existingLicenseType,
+          license_status: preservedStatus
+        };
+
+        const fullPayload: Record<string, any> = {
+          ...basePayload,
           trial_start: finalStart,
-          trial_end: finalEnd,
-          license_type: meta?.license_type || 'evaluation',
-          license_status: new Date(finalEnd).getTime() > Date.now() ? 'active' : 'expired'
+          trial_end: finalEnd
         };
 
         const { error: updErr } = await userClient
           .from('profiles')
-          .upsert(upsertPayload, { onConflict: 'id' });
+          .upsert(fullPayload, { onConflict: 'id' });
 
         if (!updErr) {
           dbSaved = true;
         } else {
           lastDbErrorMessage = updErr.message;
-          console.warn('[Enroll] profiles upsert note, trying minimal z_pin upsert:', updErr.message);
-          const { error: minErr } = await userClient
+          console.warn('[Enroll] profiles upsert note, retrying compatible payload:', updErr.message);
+          const { error: compatErr } = await userClient
             .from('profiles')
-            .upsert({ id: userId, z_pin: encodedPinRecord }, { onConflict: 'id' });
-          if (!minErr) {
+            .upsert(basePayload, { onConflict: 'id' });
+          if (!compatErr) {
             dbSaved = true;
           } else {
-            lastDbErrorMessage = minErr.message;
-            console.warn('[Enroll] profiles minimal upsert error:', minErr.message);
+            lastDbErrorMessage = compatErr.message;
+            console.warn('[Enroll] profiles compatible upsert note, trying minimal z_pin upsert:', compatErr.message);
+            const { error: minErr } = await userClient
+              .from('profiles')
+              .upsert({ id: userId, z_pin: encodedPinRecord }, { onConflict: 'id' });
+            if (!minErr) {
+              dbSaved = true;
+            } else {
+              lastDbErrorMessage = minErr.message;
+              console.warn('[Enroll] profiles minimal upsert error:', minErr.message);
+            }
           }
         }
       } catch (err: any) {

@@ -1,4 +1,4 @@
-import { realSupabase, supabase, isRefreshTokenError, handleRefreshTokenError, isNetworkError } from './supabase';
+import { realSupabase, isRefreshTokenError, handleRefreshTokenError, isNetworkError, isEffectivelyOffline } from './supabase';
 import {
   initIndexedDB,
   idbRecordEnvelopeCache,
@@ -561,10 +561,50 @@ async function executeSyncQueueEntry(
       cleanPayload.company_id = workspaceUuid;
     }
 
-    const { data: savedRows, error } = await realSupabase
+    let { data: savedRows, error } = await realSupabase
       .from(op.table)
       .upsert([cleanPayload], { onConflict: 'id' })
       .select('*');
+
+    if (
+      error &&
+      (op.table === 'stock_items' || op.table === 'purchase_orders') &&
+      (error.code === 'PGRST204' ||
+        error.code === '42703' ||
+        String(error.message || '').toLowerCase().includes('schema cache'))
+    ) {
+      const retryPayload = { ...cleanPayload };
+      const errMsg = String(error.message || '').toLowerCase();
+      if (op.table === 'stock_items') {
+        if (errMsg.includes('alias')) delete retryPayload.alias;
+        if (errMsg.includes('selling_price')) delete retryPayload.selling_price;
+        if (errMsg.includes('master_id')) delete retryPayload.master_id;
+        if (errMsg.includes('previous_names')) delete retryPayload.previous_names;
+        if (Object.keys(retryPayload).length === Object.keys(cleanPayload).length) {
+          delete retryPayload.alias;
+        }
+      } else if (op.table === 'purchase_orders') {
+        if (errMsg.includes('items')) delete retryPayload.items;
+        if (errMsg.includes('party_id')) delete retryPayload.party_id;
+        if (errMsg.includes('updated_at')) delete retryPayload.updated_at;
+        if (errMsg.includes('status')) delete retryPayload.status;
+        if (errMsg.includes('converted_bill_id')) delete retryPayload.converted_bill_id;
+        if (errMsg.includes('converted_bill_number')) delete retryPayload.converted_bill_number;
+        if (Object.keys(retryPayload).length === Object.keys(cleanPayload).length) {
+          delete retryPayload.items;
+          delete retryPayload.party_id;
+          delete retryPayload.status;
+          delete retryPayload.converted_bill_id;
+          delete retryPayload.converted_bill_number;
+        }
+      }
+      const retryRes = await realSupabase
+        .from(op.table)
+        .upsert([retryPayload], { onConflict: 'id' })
+        .select('*');
+      savedRows = retryRes.data;
+      error = retryRes.error;
+    }
 
     if (error) {
       return { outcome: 'retryable_error', error };
@@ -572,7 +612,22 @@ async function executeSyncQueueEntry(
 
     const savedRow = Array.isArray(savedRows) ? savedRows[0] : savedRows;
     if (savedRow) {
-      serverRows.set(makeLocalKey(op.table, op.recordId), savedRow);
+      let mergedRow = savedRow;
+      if (
+        op.table === 'stock_items' &&
+        !Object.prototype.hasOwnProperty.call(savedRow, 'alias') &&
+        op.payload?.alias !== undefined
+      ) {
+        mergedRow = { ...mergedRow, alias: op.payload.alias };
+      }
+      if (
+        op.table === 'purchase_orders' &&
+        !Object.prototype.hasOwnProperty.call(savedRow, 'items') &&
+        op.payload?.items !== undefined
+      ) {
+        mergedRow = { ...mergedRow, items: op.payload.items };
+      }
+      serverRows.set(makeLocalKey(op.table, op.recordId), mergedRow);
     }
   }
 
@@ -645,7 +700,7 @@ export async function getSyncStatusSnapshot(): Promise<{
   const entries = await getAllSyncQueueEntries();
   const globalMeta = await getSyncMetadata('global');
   return {
-    isOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
+    isOnline: !isEffectivelyOffline(),
     isSyncing: isSyncingQueue,
     pendingCount: entries.filter((e) => e.status === 'PENDING' || e.status === 'SYNCING').length,
     failedCount: entries.filter((e) => e.status === 'FAILED').length,
@@ -674,6 +729,10 @@ export async function processOfflineSyncQueue(options?: {
     return { success: false, processedCount: 0, remainingCount: -1, conflictCount: 0 };
   }
 
+  if (!options?.forceRetry && isEffectivelyOffline()) {
+    return { success: false, processedCount: 0, remainingCount: -1, conflictCount: 0 };
+  }
+
   isSyncingQueue = true;
 
   try {
@@ -682,9 +741,9 @@ export async function processOfflineSyncQueue(options?: {
     // Crash recovery: reset any entries interrupted mid-flight back to PENDING
     await recoverInterruptedSyncEntries();
 
-    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    const { data: userData, error: userErr } = await realSupabase.auth.getUser();
     if (userErr || !userData?.user) {
-      if (userErr && isRefreshTokenError(userErr)) {
+      if (userErr && !isNetworkError(userErr) && isRefreshTokenError(userErr)) {
         handleRefreshTokenError();
       }
       isSyncingQueue = false;
@@ -962,7 +1021,7 @@ export async function resolveConflictAcceptRemote(queueId: string): Promise<{
         ? entry.conflictDetails.remoteData || null
         : null;
 
-    if (!remoteRow && typeof navigator !== 'undefined' && navigator.onLine) {
+    if (!remoteRow && !isEffectivelyOffline()) {
       try {
         const { data } = await realSupabase
           .from(op.table)
@@ -1044,7 +1103,7 @@ if (typeof window !== 'undefined') {
   });
 
   setInterval(() => {
-    if (navigator.onLine && localStorage.getItem('use_offline_mode') !== 'true') {
+    if (!isEffectivelyOffline() && localStorage.getItem('use_offline_mode') !== 'true') {
       processOfflineSyncQueue().catch(() => {});
     }
   }, 30000);

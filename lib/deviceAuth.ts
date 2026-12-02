@@ -1,5 +1,6 @@
 import { getMetaIDB, setMetaIDB, deleteMetaIDB, clearAllDataStoresIDB } from './idb';
 import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
+import { clearAllAccountLicenseCache } from './licensing';
 
 export const BROWSER_VERIFICATION_KEY_NAME = 'browser_verification_key';
 
@@ -276,7 +277,8 @@ export async function checkDeviceAuthorization(userId?: string | null): Promise<
         token,
         supabaseUrl: SUPABASE_URL,
         supabaseAnonKey: SUPABASE_ANON_KEY,
-        browser_verification_key: browserKey
+        browser_verification_key: browserKey,
+        offlineHint: typeof navigator !== 'undefined' && !navigator.onLine
       });
       if (data && data.success) {
         return data as DeviceCheckResult;
@@ -705,6 +707,7 @@ export async function performAppSignOut(): Promise<void> {
   }
 
   await clearStoredBrowserVerificationKey(userId);
+  await clearAllAccountLicenseCache(userId);
   await clearAllDataStoresIDB();
 
   try {

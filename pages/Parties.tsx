@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { getActiveCompanyId, normalizeBill, isTransactionForParty } from '../utils/helpers';
+import { getActiveCompanyId, normalizeBill, isTransactionForParty, isRejectedRecord, sortTransactionsNewestFirst } from '../utils/helpers';
 import { 
   Plus, Search, Landmark, ArrowLeft, Maximize2, Minimize2, 
   Trash2, Edit, Eye, FileText, User, Contact, Filter, AlertCircle, Phone, 
@@ -15,12 +15,14 @@ import EmptyState from '../components/EmptyState';
 import PageHeader from '../components/PageHeader';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useCompany } from '../context/CompanyContext';
 
 const Parties = () => {
   const location = useLocation();
   const { isReadOnly } = useLicense();
   const { verifyAction } = useSecurityDemo();
-  const cid = getActiveCompanyId();
+  const { activeCompany } = useCompany();
+  const cid = activeCompany?.id || getActiveCompanyId();
   const [loading, setLoading] = useState(true);
   const [parties, setParties] = useState<any[]>([]);
   const [salesInvoices, setSalesInvoices] = useState<any[]>([]);
@@ -129,9 +131,11 @@ const Parties = () => {
     loadData();
     window.addEventListener('appSettingsChanged', loadData);
     window.addEventListener('partiesUpdated', loadData);
+    window.addEventListener('workspaceSynced', loadData);
     return () => {
       window.removeEventListener('appSettingsChanged', loadData);
       window.removeEventListener('partiesUpdated', loadData);
+      window.removeEventListener('workspaceSynced', loadData);
     };
   }, [cid]);
 
@@ -212,7 +216,7 @@ const Parties = () => {
     const paymentsByParty = new Map<string, number>();
 
     normalizedSales.forEach(s => {
-      if (!s) return;
+      if (!s || isRejectedRecord(s)) return;
       const name = s.customer_name?.toLowerCase().trim();
       if (!name) return;
       if (s.items_raw?.is_payment_voucher) {
@@ -227,7 +231,7 @@ const Parties = () => {
     });
 
     normalizedPurchases.forEach(b => {
-      if (!b) return;
+      if (!b || isRejectedRecord(b)) return;
       const name = b.vendor_name?.toLowerCase().trim();
       if (!name) return;
       if (b.items_raw?.is_payment_voucher) {
@@ -282,26 +286,31 @@ const Parties = () => {
     const partyBills = partyPurchases.filter(b => !b.items_raw?.is_payment_voucher);
     const partyPayments = partyPurchases.filter(b => b.items_raw?.is_payment_voucher === true);
 
-    const totalSales = partyInvoices.reduce((acc, i) => acc + Number(i.grand_total || 0), 0);
-    const totalPurchases = partyBills.reduce((acc, b) => acc + Number(b.grand_total || 0), 0);
+    const activeInvoices = partyInvoices.filter(i => !isRejectedRecord(i));
+    const activeReceipts = partyReceipts.filter(r => !isRejectedRecord(r));
+    const activeBills = partyBills.filter(b => !isRejectedRecord(b));
+    const activePayments = partyPayments.filter(p => !isRejectedRecord(p));
 
-    let totalReceipts = partyReceipts.reduce((acc, r) => {
+    const totalSales = activeInvoices.reduce((acc, i) => acc + Number(i.grand_total || 0), 0);
+    const totalPurchases = activeBills.reduce((acc, b) => acc + Number(b.grand_total || 0), 0);
+
+    let totalReceipts = activeReceipts.reduce((acc, r) => {
       const pDetails = r.items_raw?.payment_details || r.payment_details;
       const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
       const amount = pArray.reduce((sum: number, p: any) => sum + (Number(p.payment_amount) || 0), 0);
       return acc + (amount || Number(r.grand_total) || 0);
     }, 0);
 
-    let totalPayments = partyPayments.reduce((acc, p) => {
+    let totalPayments = activePayments.reduce((acc, p) => {
       const pDetails = p.items_raw?.payment_details || p.payment_details;
       const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
       const amount = pArray.reduce((sum: number, p: any) => sum + (Number(p.payment_amount) || 0), 0);
       return acc + (amount || Number(p.grand_total) || 0);
     }, 0);
 
-    // Also include payments attached directly to invoices/bills
+    // Also include payments attached directly to active invoices/bills
     const embeddedReceipts: any[] = [];
-    partyInvoices.forEach(inv => {
+    activeInvoices.forEach(inv => {
       const pDetails = inv.items_raw?.payment_details || inv.payment_details;
       const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
       pArray.forEach((p: any) => {
@@ -321,7 +330,7 @@ const Parties = () => {
     });
 
     const embeddedPayments: any[] = [];
-    partyBills.forEach(bill => {
+    activeBills.forEach(bill => {
       const pDetails = bill.items_raw?.payment_details || bill.payment_details;
       const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
       pArray.forEach((p: any) => {
@@ -351,14 +360,14 @@ const Parties = () => {
     const netBalance = openingDbCr + totalSales + totalPayments - totalPurchases - totalReceipts;
 
     // Build list of transactions for sidebar
-    const allTransactions = [
+    const allTransactions = sortTransactionsNewestFirst([
       ...partyInvoices.map(item => ({ ...item, displayType: 'Sale' })),
       ...partyReceipts.map(item => ({ ...item, displayType: 'Receipt' })),
       ...embeddedReceipts,
       ...partyBills.map(item => ({ ...item, displayType: 'Purchase' })),
       ...partyPayments.map(item => ({ ...item, displayType: 'Payment' })),
       ...embeddedPayments
-    ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    ]);
 
     return {
       transactions: allTransactions,
@@ -721,17 +730,35 @@ const Parties = () => {
                           const isReceipt = t.displayType === 'Receipt';
                           const isPayment = t.displayType === 'Payment';
                           const isSale = t.displayType === 'Sale';
+                          const isRejected = isRejectedRecord(t);
                           
                           return (
-                            <div key={index} className="px-6 py-4 flex justify-between items-center hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <div
+                              key={index}
+                              className={`px-6 py-4 flex justify-between items-center ${
+                                isRejected
+                                  ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                              }`}
+                            >
                               <div className="space-y-1">
                                 <p className="font-bold text-slate-800 dark:text-slate-200 uppercase">{t.displayType} Voucher: #{t.invoice_number || t.bill_number || t.challan_number || '-'}</p>
                                 <p className="text-[10px] text-slate-400 font-medium">{t.date}</p>
                               </div>
                               <div className="text-right">
                                 <p className="font-mono font-bold text-slate-900 dark:text-white">₹{Number(t.grand_total).toFixed(2)}</p>
-                                <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-semibold uppercase leading-none ${isReceipt ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/30' : (isPayment ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/30' : (isSale ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/30' : 'bg-slate-50 text-slate-600 dark:bg-slate-800'))}`}>
-                                  {t.status || 'Settled'}
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-semibold uppercase leading-none ${
+                                  isRejected
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : isReceipt
+                                    ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/30'
+                                    : isPayment
+                                    ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/30'
+                                    : isSale
+                                    ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/30'
+                                    : 'bg-slate-50 text-slate-600 dark:bg-slate-800'
+                                }`}>
+                                  {isRejected ? 'Rejected' : (t.status || 'Settled')}
                                 </span>
                               </div>
                             </div>

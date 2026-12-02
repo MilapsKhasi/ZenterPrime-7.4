@@ -1,9 +1,31 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { supabase, getAuthUser } from '../lib/supabase';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { supabase, getAuthUser, isEffectivelyOffline } from '../lib/supabase';
 import { applyEditionTheme } from '../utils/themeHelper';
 import { useDeviceVerification } from './DeviceVerificationContext';
+import {
+  type AccountLicenseSnapshot,
+  type BillingCycle,
+  type EntitlementKey,
+  type LicenseApiResponse,
+  type LicenseBeaconState,
+  type LicenseEntitlements,
+  type LicenseLifecycleState,
+  type LicensePlanId,
+  type OfflineLicenseValidationResult,
+  activateLicenseKey,
+  clearAllAccountLicenseCache,
+  clearActiveRuntimeLicense,
+  computeEntitlements,
+  fetchAccountLicenseState,
+  isActivePaidLifecycleState,
+  isDeveloperFlagEnabled,
+  sendLicenseBeaconHeartbeat,
+  setActiveRuntimeLicense,
+  transferLicenseBeaconSeat
+} from '../lib/licensing';
 
 export interface TrialInfo {
+  // Legacy-compatible properties preserved for existing components
   createdAt: string | null;
   expiresAt: string | null;
   licenseType: 'evaluation' | 'standard' | 'advanced';
@@ -18,94 +40,113 @@ export interface TrialInfo {
   show5DayWarning: boolean;
   dismiss5DayWarning: () => void;
   loading: boolean;
+  isLicenseResolved: boolean;
   devMode: boolean;
   isBackendActive: boolean;
   setDevMode: (active: boolean) => void;
   setDevTrialDuration: (durationMinutes: number) => Promise<void>;
   setDevEdition: (type: 'evaluation' | 'standard' | 'advanced', durationAmount: number, isMinutes?: boolean) => Promise<void>;
   refreshLicense: () => Promise<void>;
+
+  // Account-based licensing, entitlements & License Beacon properties
+  snapshot: AccountLicenseSnapshot | null;
+  accountEmail: string | null;
+  lifecycleState: LicenseLifecycleState;
+  plan: LicensePlanId;
+  billingCycle: BillingCycle;
+  priceInr: number | null;
+  licenseKeyMasked: string | null;
+  entitlements: LicenseEntitlements;
+  hasEntitlement: (feature: EntitlementKey) => boolean;
+  beacon: LicenseBeaconState;
+  offlineFallback: boolean;
+  offlineValidation: OfflineLicenseValidationResult | null;
+  licenseError: string | null;
+  activateLicense: (licenseKey: string, options?: { forceTransfer?: boolean }) => Promise<LicenseApiResponse>;
+  transferLicenseToThisDevice: (releaseDeviceId?: string) => Promise<LicenseApiResponse>;
 }
+
+const DEFAULT_ENTITLEMENTS: LicenseEntitlements = computeEntitlements('no_paid_license', 'none');
+const DEFAULT_BEACON: LicenseBeaconState = {
+  status: 'not_applicable',
+  maxDevices: 1,
+  activeDevices: []
+};
 
 const LicenseContext = createContext<TrialInfo | undefined>(undefined);
 
-const getStoredTrialState = () => {
-  let start = localStorage.getItem('zenter_trial_created_at');
-  let end = localStorage.getItem('zenter_trial_expires_at');
-  let type = (localStorage.getItem('zenter_license_type') as 'evaluation' | 'standard' | 'advanced') || 'evaluation';
-  let status = (localStorage.getItem('zenter_license_status') as 'active' | 'expired') || 'active';
-
-  const now = new Date();
-
-  if (type === 'evaluation') {
-    if (start) {
-      const calculatedEnd = new Date(new Date(start).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
-      end = calculatedEnd;
-      if (new Date(end).getTime() > now.getTime()) {
-        status = 'active';
-      } else {
-        status = 'expired';
-      }
-    } else {
-      status = 'active';
-    }
-  }
-
-  return { start: start || null, end: end || null, type, status };
-};
+function mapPlanToLegacyType(plan: LicensePlanId, lifecycleState: LicenseLifecycleState): 'evaluation' | 'standard' | 'advanced' {
+  if (lifecycleState === 'trial') return 'evaluation';
+  if (plan === 'professional') return 'advanced';
+  if (plan === 'standard') return 'standard';
+  return 'evaluation';
+}
 
 export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { currentUserId, isDeviceVerified } = useDeviceVerification();
-  const initialTrial = getStoredTrialState();
-  const [createdAt, setCreatedAt] = useState<string | null>(initialTrial.start);
-  const [expiresAt, setExpiresAt] = useState<string | null>(initialTrial.end);
-  const [licenseType, setLicenseType] = useState<'evaluation' | 'standard' | 'advanced'>(initialTrial.type);
-  const [licenseStatus, setLicenseStatus] = useState<'active' | 'expired'>(initialTrial.status);
-  const [workspaceCount, setWorkspaceCount] = useState<number>(0);
-  const [loading, setLoading] = useState(false);
-  const [warningDismissed, setWarningDismissed] = useState(false);
 
-  const [devMode, setDevModeState] = useState<boolean>(false);
-  const [isBackendActive, setIsBackendActive] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('zenter_backend_active') === 'true';
-    } catch {
-      return false;
+  const [snapshot, setSnapshot] = useState<AccountLicenseSnapshot | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [hasResolvedLicense, setHasResolvedLicense] = useState<boolean>(false);
+  const [warningDismissed, setWarningDismissed] = useState<boolean>(false);
+  const [devModeOverride, setDevModeOverride] = useState<boolean>(false);
+  const [offlineFallback, setOfflineFallback] = useState<boolean>(false);
+  const [offlineValidation, setOfflineValidation] = useState<OfflineLicenseValidationResult | null>(null);
+  const [licenseError, setLicenseError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  const lastUserIdRef = useRef<string | null>(null);
+
+  const applySnapshotState = useCallback((userId: string, nextSnap: AccountLicenseSnapshot | null) => {
+    setSnapshot(nextSnap);
+    if (nextSnap && nextSnap.userId === userId) {
+      setActiveRuntimeLicense(userId, nextSnap);
+      const legacyType = mapPlanToLegacyType(nextSnap.plan, nextSnap.lifecycleState);
+      applyEditionTheme(nextSnap.plan === 'professional' ? 'professional' : legacyType);
+    } else {
+      clearActiveRuntimeLicense();
+      applyEditionTheme('standard');
     }
-  });
+  }, []);
 
-  const setDevMode = (active: boolean) => {
-    setDevModeState(active);
-  };
-
-  const updateTrialStorage = (
-    start: string | null,
-    end: string | null,
-    type: 'evaluation' | 'standard' | 'advanced' = 'evaluation',
-    status: 'active' | 'expired' = 'active'
-  ) => {
-    setCreatedAt(start);
-    setExpiresAt(end);
-    setLicenseType(type);
-    setLicenseStatus(status);
-    try {
-      if (start) localStorage.setItem('zenter_trial_created_at', start);
-      else localStorage.removeItem('zenter_trial_created_at');
-
-      if (end) localStorage.setItem('zenter_trial_expires_at', end);
-      else localStorage.removeItem('zenter_trial_expires_at');
-
-      localStorage.setItem('zenter_license_type', type);
-      localStorage.setItem('zenter_license_status', status);
-      applyEditionTheme(type);
-    } catch {}
-  };
+  // Strict account-switching & logout isolation: immediately purge previous account state
+  useEffect(() => {
+    const prevUserId = lastUserIdRef.current;
+    if (prevUserId && prevUserId !== currentUserId) {
+      clearActiveRuntimeLicense();
+      setSnapshot(null);
+      setHasResolvedLicense(false);
+      setDevModeOverride(false);
+      setOfflineFallback(false);
+      setOfflineValidation(null);
+      setLicenseError(null);
+      setWarningDismissed(false);
+      void clearAllAccountLicenseCache(prevUserId);
+    }
+    if (!currentUserId) {
+      clearActiveRuntimeLicense();
+      setSnapshot(null);
+      setHasResolvedLicense(false);
+      setDevModeOverride(false);
+      setOfflineFallback(false);
+      setOfflineValidation(null);
+      setLicenseError(null);
+      setWarningDismissed(false);
+      applyEditionTheme('standard');
+    }
+    lastUserIdRef.current = currentUserId || null;
+  }, [currentUserId]);
 
   const refreshLicense = useCallback(async () => {
     if (!currentUserId || !isDeviceVerified) {
       if (!currentUserId) {
-        setWorkspaceCount(0);
-        setDevModeState(false);
-        setIsBackendActive(false);
+        clearActiveRuntimeLicense();
+        setSnapshot(null);
+        setHasResolvedLicense(false);
+        setDevModeOverride(false);
+        setOfflineFallback(false);
+        setOfflineValidation(null);
+        setLicenseError(null);
       }
       setLoading(false);
       return;
@@ -113,327 +154,233 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     setLoading(true);
     try {
-      const user = await getAuthUser();
-      const userId = user?.id || null;
-
-      let profile: any = null;
-      let licRow: any = null;
-      let companiesData: any[] | null = null;
-      let isDbDeveloper = false;
-      let backendActive = false;
-
-      const checkIsYes = (val: any) => {
-        if (typeof val === 'string') {
-          const s = val.trim().toUpperCase();
-          return s === 'YES' || s === 'TRUE';
-        }
-        return val === true;
-      };
-
-      const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-      let loadedAnyBackendRecord = false;
-
-      if (userId) {
-        try {
-          const [profRes, licByIdRes, compRes] = await Promise.all([
-            supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
-            supabase.from('licenses').select('*').eq('user_id', userId).maybeSingle(),
-            supabase
-              .from('companies')
-              .select('id')
-              .eq('is_deleted', false)
-              .or(`created_by.eq.${userId},user_id.eq.${userId}`)
-          ]);
-
-          profile = profRes?.data || null;
-          let licenseData = licByIdRes?.data || null;
-          companiesData = compRes?.data || null;
-
-          if (profile || licenseData || (Array.isArray(companiesData) && companiesData.length > 0)) {
-            loadedAnyBackendRecord = true;
-          }
-
-          if (!licenseData && user?.email && !isOffline) {
-            const { data: licenseByEmail } = await supabase
-              .from('licenses')
-              .select('*')
-              .eq('email', user.email)
-              .maybeSingle();
-            licenseData = licenseByEmail;
-            if (licenseData) loadedAnyBackendRecord = true;
-          }
-          licRow = licenseData;
-
-          if (
-            checkIsYes(profile?.is_developer) ||
-            checkIsYes(profile?.isDeveloper) ||
-            checkIsYes(licRow?.is_developer) ||
-            checkIsYes(licRow?.isDeveloper)
-          ) {
-            isDbDeveloper = true;
-          }
-
-          if (
-            checkIsYes(licRow?.isActive) ||
-            checkIsYes(licRow?.is_active) ||
-            checkIsYes(profile?.isActive) ||
-            checkIsYes(profile?.is_active)
-          ) {
-            backendActive = true;
-          }
-        } catch (e) {
-          console.warn('Developer & license check warning:', e);
-        }
-      }
-
-      if (!loadedAnyBackendRecord && isOffline) {
-        try {
-          if (localStorage.getItem('zenter_backend_active') === 'true') {
-            backendActive = true;
-          }
-        } catch {}
-      } else if (!isOffline && userId) {
-        try {
-          localStorage.setItem('zenter_backend_active', backendActive ? 'true' : 'false');
-        } catch {}
-      }
-
-      setIsBackendActive(backendActive);
-
-      const isDevEmail = !!user && user.email?.trim().toLowerCase() === 'khasimilap@gmail.com';
-      const devToken = localStorage.getItem('zenter_dev_cred_verified');
-      const isDevVerified = isDevEmail || isDbDeveloper || (devToken === btoa('khasimilap@gmail.com:Milaps123') && isDevEmail);
-      if (isDevVerified) {
-        try { localStorage.setItem('zenter_dev_cred_verified', btoa('khasimilap@gmail.com:Milaps123')); } catch {}
+      const result = await fetchAccountLicenseState(currentUserId);
+      if (result.success && result.snapshot && result.snapshot.userId === currentUserId) {
+        applySnapshotState(currentUserId, result.snapshot);
+        setOfflineFallback(Boolean(result.offlineFallback));
+        setOfflineValidation(result.offlineValidation || null);
+        setLicenseError(null);
       } else {
-        try { localStorage.removeItem('zenter_dev_cred_verified'); } catch {}
-      }
-      setDevModeState(isDevVerified);
-
-      const now = new Date();
-
-      let startIso: string | null = null;
-      let endIso: string | null = null;
-      let type: 'evaluation' | 'standard' | 'advanced' = isDevVerified ? 'advanced' : ((localStorage.getItem('zenter_license_type') as any) || 'evaluation');
-      let status: 'active' | 'expired' = isDevVerified ? 'active' : ((localStorage.getItem('zenter_license_status') as any) || 'active');
-
-      if (userId) {
-        const userWorkspaceCount = (companiesData || []).filter((c: any) => c.id !== 'local-company-1').length;
-        setWorkspaceCount(userWorkspaceCount);
-
-        // Account creation date: prefer backend profile/auth timestamp, then cached trial start (never reset to now if cached exists)
-        const cachedTrialStart = localStorage.getItem('zenter_trial_created_at');
-        const accountCreatedAt =
-          profile?.created_at ||
-          user?.created_at ||
-          profile?.trial_start ||
-          cachedTrialStart ||
-          new Date().toISOString();
-
-        if (profile?.license_type) type = profile.license_type;
-        if (profile?.license_status) status = profile.license_status;
-
-        if (licRow?.license_type) type = licRow.license_type;
-        if (licRow?.license_status) status = licRow.license_status;
-
-        // If user is on Evaluation Edition:
-        // Start date is strictly the account creation date.
-        // Expiry date is strictly start date + 14 days (14 full days evaluation).
-        if (type === 'evaluation' || (!isDevVerified && !backendActive && type !== 'standard' && type !== 'advanced')) {
-          type = 'evaluation';
-          startIso = accountCreatedAt;
-          const startDateObj = new Date(startIso || Date.now());
-          const expiryDateObj = new Date(startDateObj.getTime() + 14 * 24 * 60 * 60 * 1000);
-          endIso = expiryDateObj.toISOString();
-
-          // Trial only expires if current time is on or after the 14-day expiry date
-          if (now.getTime() >= expiryDateObj.getTime()) {
-            status = 'expired';
-          } else {
-            status = 'active';
-          }
-
-          // Persist these exact dates to Supabase profiles table when online so backend is 100% in sync
-          if (
-            !isOffline &&
-            profile &&
-            (profile.trial_start !== startIso ||
-              profile.trial_end !== endIso ||
-              profile.license_status !== status ||
-              profile.license_type !== 'evaluation')
-          ) {
-            try {
-              await supabase.from('profiles').update({
-                trial_start: startIso,
-                trial_end: endIso,
-                license_type: 'evaluation',
-                license_status: status,
-              }).eq('id', userId);
-            } catch (pUpdateErr) {
-              console.warn('[License] Could not sync trial dates in profiles:', pUpdateErr);
-            }
-          }
+        // Fail safely without granting unauthorized paid access
+        setOfflineFallback(Boolean(result.offlineFallback));
+        setOfflineValidation(result.offlineValidation || null);
+        setLicenseError(result.error || 'Unable to verify account license.');
+        if (result.offlineValidation?.snapshot && result.offlineValidation.snapshot.userId === currentUserId) {
+          applySnapshotState(currentUserId, result.offlineValidation.snapshot);
         } else {
-          // Purchased Standard or Advanced license
-          startIso = profile?.trial_start || profile?.created_at || user?.created_at || cachedTrialStart || null;
-          endIso = profile?.trial_end || profile?.expires_at || localStorage.getItem('zenter_trial_expires_at') || null;
-        }
-      } else {
-        // Offline or unauthenticated count from local companies
-        try {
-          const rawComp = localStorage.getItem('local_db_companies');
-          if (rawComp) {
-            const comps = JSON.parse(rawComp);
-            const filtered = Array.isArray(comps) ? comps.filter((c: any) => !c.is_deleted && c.id !== 'local-company-1') : [];
-            setWorkspaceCount(filtered.length);
-          }
-        } catch {}
-
-        // Fallback to localStorage if unauthenticated
-        if (!startIso) startIso = localStorage.getItem('zenter_trial_created_at');
-        if (!endIso) {
-          if (startIso) {
-            endIso = new Date(new Date(startIso).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
-          } else {
-            const nowIso = new Date().toISOString();
-            startIso = nowIso;
-            endIso = new Date(new Date(nowIso).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
-          }
+          applySnapshotState(currentUserId, null);
         }
       }
-
-      // Calculate status strictly from current time vs endIso for evaluation trials
-      if (isDevVerified) {
-        type = 'advanced';
-        status = 'active';
-      } else if (backendActive) {
-        status = 'active';
-        const storedEdition = localStorage.getItem('zenter_edition') || localStorage.getItem('zenter_license_type');
-        if (storedEdition === 'professional' || storedEdition === 'advanced' || profile?.license_type === 'advanced' || licRow?.license_type === 'advanced') {
-          type = 'advanced';
-        } else {
-          type = 'standard';
-        }
-      } else if (type === 'evaluation' && endIso) {
-        const endTimeMs = new Date(endIso).getTime();
-        if (now.getTime() < endTimeMs) {
-          status = 'active';
-        } else {
-          status = 'expired';
-        }
-      }
-
-      updateTrialStorage(startIso, endIso, type, status);
-    } catch (err) {
-      console.error('License refresh error:', err);
+    } catch (err: any) {
+      console.error('[LicenseContext] License refresh error:', err);
+      setLicenseError('Unable to verify account license.');
     } finally {
+      setHasResolvedLicense(true);
       setLoading(false);
     }
-  }, [currentUserId, isDeviceVerified]);
+  }, [currentUserId, isDeviceVerified, applySnapshotState]);
 
   useEffect(() => {
-    refreshLicense();
+    void refreshLicense();
     const handleOnline = () => {
-      refreshLicense();
+      void refreshLicense();
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
   }, [refreshLicense]);
 
-  // Periodic status check every 5 seconds to update time remaining and expiry status
+  // Real-time countdown & local expiry/offline-grace enforcement ticker
   useEffect(() => {
     const interval = setInterval(() => {
-      if (currentUserId && isDeviceVerified && !isBackendActive && expiresAt && licenseStatus === 'active' && licenseType === 'evaluation') {
-        const now = Date.now();
-        const end = new Date(expiresAt).getTime();
-        if (now >= end) {
-          setLicenseStatus('expired');
-          try {
-            localStorage.setItem('zenter_license_status', 'expired');
-          } catch {}
-          getAuthUser().then(async (user) => {
-            if (user) {
-              try {
-                await supabase.from('profiles').update({ license_status: 'expired' }).eq('id', user.id);
-              } catch {}
-            }
-          });
-        }
-      }
-    }, 5000);
+      setNowTick(Date.now());
+    }, 15000);
     return () => clearInterval(interval);
-  }, [currentUserId, isDeviceVerified, expiresAt, licenseStatus, licenseType, isBackendActive]);
+  }, []);
 
-  // Developer mode duration & edition setter
+  // Periodic License Beacon heartbeat every 5 minutes when online on an active paid license
+  useEffect(() => {
+    if (!currentUserId || !isDeviceVerified || !snapshot) return;
+    if (!isActivePaidLifecycleState(snapshot.lifecycleState)) return;
+
+    const heartbeatInterval = setInterval(async () => {
+      if (isEffectivelyOffline()) return;
+      const res = await sendLicenseBeaconHeartbeat();
+      if (res.success && res.snapshot && res.snapshot.userId === currentUserId) {
+        applySnapshotState(currentUserId, res.snapshot);
+        setOfflineFallback(false);
+        setOfflineValidation(null);
+      }
+    }, 5 * 60 * 1000);
+
+    return () => clearInterval(heartbeatInterval);
+  }, [currentUserId, isDeviceVerified, snapshot?.lifecycleState, applySnapshotState]);
+
+  const activateLicense = useCallback(
+    async (licenseKey: string, options?: { forceTransfer?: boolean }): Promise<LicenseApiResponse> => {
+      const res = await activateLicenseKey(licenseKey, options);
+      if (res.success && res.snapshot && (!currentUserId || res.snapshot.userId === currentUserId)) {
+        applySnapshotState(res.snapshot.userId, res.snapshot);
+        setOfflineFallback(false);
+        setOfflineValidation(null);
+        setLicenseError(null);
+      }
+      return res;
+    },
+    [currentUserId, applySnapshotState]
+  );
+
+  const transferLicenseToThisDevice = useCallback(
+    async (releaseDeviceId?: string): Promise<LicenseApiResponse> => {
+      const res = await transferLicenseBeaconSeat(releaseDeviceId);
+      if (res.success && res.snapshot && (!currentUserId || res.snapshot.userId === currentUserId)) {
+        applySnapshotState(res.snapshot.userId, res.snapshot);
+        setOfflineFallback(false);
+        setOfflineValidation(null);
+        setLicenseError(null);
+      }
+      return res;
+    },
+    [currentUserId, applySnapshotState]
+  );
+
+  // Developer controls (strictly honored only if backend marked account as isDeveloper)
+  const isBackendDeveloper = isDeveloperFlagEnabled(snapshot?.isDeveloper);
+  const devMode = isBackendDeveloper || devModeOverride;
+  const setDevMode = (active: boolean) => {
+    if (isBackendDeveloper) {
+      setDevModeOverride(active);
+    } else {
+      setDevModeOverride(false);
+    }
+  };
+
   const setDevEdition = async (
     type: 'evaluation' | 'standard' | 'advanced',
     durationAmount: number,
     isMinutes: boolean = false
   ) => {
+    if (!isBackendDeveloper) return;
+    const user = await getAuthUser();
+    if (!user) return;
+
     const start = new Date();
     const durationMs = isMinutes ? durationAmount * 60 * 1000 : durationAmount * 24 * 60 * 60 * 1000;
     const end = new Date(start.getTime() + durationMs);
 
-    const startIso = start.toISOString();
-    const endIso = end.toISOString();
-
-    updateTrialStorage(startIso, endIso, type, 'active');
-
-    const user = await getAuthUser();
-    if (!user) return;
-
     try {
       await supabase.from('profiles').upsert({
         id: user.id,
-        trial_start: startIso,
-        trial_end: endIso,
+        trial_start: start.toISOString(),
+        trial_end: end.toISOString(),
         license_type: type,
-        license_status: 'active',
+        license_status: 'active'
       });
-
-      if (type === 'evaluation') {
-        await supabase.from('login_verifications').insert({
-          user_id: user.id,
-          otp: '',
-          created_at: startIso,
-          expires_at: endIso,
-        });
-      }
     } catch (err) {
       console.error('Error setting dev edition:', err);
     }
+    await refreshLicense();
   };
 
   const setDevTrialDuration = async (durationMinutes: number) => {
     await setDevEdition('evaluation', durationMinutes, true);
   };
 
-  const nowTime = Date.now();
-  const endTime = expiresAt ? new Date(expiresAt).getTime() : 0;
-  const diffMs = Math.max(0, endTime - nowTime);
+  // Compute effective live lifecycle state (including local clock expiration while offline)
+  const rawLifecycleState: LicenseLifecycleState = isBackendDeveloper
+    ? 'active_lifetime'
+    : (snapshot?.lifecycleState || 'no_paid_license');
+  const plan: LicensePlanId = isBackendDeveloper ? 'professional' : (snapshot?.plan || 'none');
+  const billingCycle: BillingCycle = isBackendDeveloper ? 'lifetime' : (snapshot?.billingCycle || null);
+  const expiresAt: string | null = isBackendDeveloper ? null : (snapshot?.expiresAt || null);
+  const createdAt: string | null = snapshot?.startsAt || snapshot?.trialStart || null;
 
-  // Strictly 14-day evaluation trial: remaining days cannot exceed 14 (14/14 days initially)
-  const daysRemaining = Math.min(14, Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24))));
+  const isLocallyPastExpiry =
+    !isBackendDeveloper &&
+    billingCycle !== 'lifetime' &&
+    Boolean(expiresAt) &&
+    !Number.isNaN(Date.parse(expiresAt as string)) &&
+    nowTick >= Date.parse(expiresAt as string);
+
+  const isOfflineGraceExpired =
+    !isBackendDeveloper &&
+    offlineFallback &&
+    (offlineValidation?.reason === 'offline_grace_expired' ||
+      (Boolean(snapshot?.offlineGraceUntil) && nowTick >= Date.parse(snapshot!.offlineGraceUntil!)));
+
+  const lifecycleState: LicenseLifecycleState = isBackendDeveloper
+    ? 'active_lifetime'
+    : isLocallyPastExpiry && (isActivePaidLifecycleState(rawLifecycleState) || rawLifecycleState === 'trial')
+    ? 'expired'
+    : rawLifecycleState;
+
+  const isPaidActive = isBackendDeveloper || isActivePaidLifecycleState(lifecycleState);
+  const isBackendActive = isBackendDeveloper || (isPaidActive && !isOfflineGraceExpired);
+  const effectiveEntitlements: LicenseEntitlements = isBackendDeveloper
+    ? computeEntitlements('active_lifetime', 'professional')
+    : isOfflineGraceExpired
+    ? DEFAULT_ENTITLEMENTS
+    : computeEntitlements(lifecycleState, plan);
+
+  const beacon: LicenseBeaconState = isBackendDeveloper
+    ? {
+        status: 'authorized',
+        maxDevices: Math.max(5, snapshot?.beacon?.maxDevices || 5),
+        activeDevices: snapshot?.beacon?.activeDevices || []
+      }
+    : (snapshot?.beacon || DEFAULT_BEACON);
+  const isBeaconBlocked =
+    !isBackendDeveloper &&
+    isPaidActive &&
+    (beacon.status === 'transfer_required' || beacon.status === 'revoked');
+
+  const hasEntitlement = useCallback(
+    (feature: EntitlementKey): boolean => {
+      if (isBackendDeveloper) return true;
+      if (isOfflineGraceExpired || isBeaconBlocked) return false;
+      return Boolean(effectiveEntitlements[feature]);
+    },
+    [isBackendDeveloper, isOfflineGraceExpired, isBeaconBlocked, effectiveEntitlements]
+  );
+
+  // Remaining time calculations
+  const endTimeMs = expiresAt ? Date.parse(expiresAt) : 0;
+  const diffMs = expiresAt && !Number.isNaN(endTimeMs) ? Math.max(0, endTimeMs - nowTick) : 0;
+  const rawDaysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+  const daysRemaining = lifecycleState === 'trial' ? Math.min(14, rawDaysRemaining) : rawDaysRemaining;
   const hoursRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60)));
   const minutesRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60)));
 
-  const isExpired =
-    !devMode &&
-    !isBackendActive &&
-    (licenseStatus === 'expired' || (licenseType === 'evaluation' && !!expiresAt && diffMs <= 0));
-  const isReadOnly = isExpired;
-  const isWorkspaceLimitReached = !devMode && !isBackendActive && licenseType === 'evaluation' && workspaceCount >= 1;
+  const isInactiveState =
+    lifecycleState === 'expired' ||
+    lifecycleState === 'cancelled' ||
+    lifecycleState === 'revoked' ||
+    lifecycleState === 'no_paid_license' ||
+    lifecycleState === 'pending_activation';
 
-  // Show 5-day warning popup if trial is active and <= 5 days remain
+  const isLicenseResolved = Boolean(hasResolvedLicense && !loading);
+  const isExpired =
+    !isBackendDeveloper &&
+    hasResolvedLicense &&
+    (isInactiveState || isOfflineGraceExpired);
+  const isReadOnly = !isBackendDeveloper && hasResolvedLicense && (isExpired || !effectiveEntitlements.canWrite);
+
+  const workspaceCount = snapshot?.workspaceCount || 0;
+  const maxWorkspaces = effectiveEntitlements.maxWorkspaces;
+  const isWorkspaceLimitReached =
+    !isBackendDeveloper && maxWorkspaces !== null && workspaceCount >= maxWorkspaces;
+
   const show5DayWarning =
-    !devMode &&
-    !isBackendActive &&
-    licenseType === 'evaluation' &&
+    !isBackendDeveloper &&
+    hasResolvedLicense &&
+    lifecycleState === 'trial' &&
     !isExpired &&
     daysRemaining <= 5 &&
     !warningDismissed;
 
   const dismiss5DayWarning = () => setWarningDismissed(true);
+
+  const licenseType = mapPlanToLegacyType(plan, lifecycleState);
+  const licenseStatus: 'active' | 'expired' = isExpired ? 'expired' : 'active';
 
   return (
     <LicenseContext.Provider
@@ -452,12 +399,28 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         show5DayWarning,
         dismiss5DayWarning,
         loading,
+        isLicenseResolved,
         devMode,
         isBackendActive,
         setDevMode,
         setDevTrialDuration,
         setDevEdition,
         refreshLicense,
+        snapshot,
+        accountEmail: snapshot?.email || null,
+        lifecycleState,
+        plan,
+        billingCycle,
+        priceInr: snapshot?.priceInr ?? null,
+        licenseKeyMasked: snapshot?.licenseKeyMasked ?? null,
+        entitlements: effectiveEntitlements,
+        hasEntitlement,
+        beacon,
+        offlineFallback,
+        offlineValidation,
+        licenseError,
+        activateLicense,
+        transferLicenseToThisDevice
       }}
     >
       {children}

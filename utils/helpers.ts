@@ -1,5 +1,7 @@
 
 import { supabase } from '../lib/supabase';
+import { hydrateStockItemsWithAliases } from './itemAlias';
+import { getActiveRuntimeLicense, isEntitlementAuthorized } from '../lib/licensing';
 
 export const CURRENCIES = {
   INR: { symbol: '₹', name: 'Indian Rupee', locale: 'en-IN' },
@@ -13,6 +15,131 @@ export const getActiveCompanyId = () => {
 
 export const isGstRegistered = (gstin?: string | null): boolean => {
   return Boolean(gstin && typeof gstin === 'string' && gstin.trim().length > 0);
+};
+
+export const isRejectedRecord = (record: any): boolean => {
+  if (!record) return false;
+  if (typeof record === 'string') {
+    return record.trim().toLowerCase() === 'rejected';
+  }
+  const directStatus = String(record.status || '').trim().toLowerCase();
+  if (directStatus === 'rejected') return true;
+
+  const parseCandidate = (raw: any): Record<string, any> | null => {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+    return typeof raw === 'object' ? raw : null;
+  };
+
+  const rawItems = parseCandidate(record.items_raw);
+  if (rawItems && !Array.isArray(rawItems)) {
+    if (String(rawItems.status || '').trim().toLowerCase() === 'rejected') {
+      return true;
+    }
+  }
+
+  const itemsObj = parseCandidate(record.items);
+  if (itemsObj && !Array.isArray(itemsObj)) {
+    if (String(itemsObj.status || '').trim().toLowerCase() === 'rejected') {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+export interface LinkedPaymentStatusResult {
+  totalPaid: number;
+  outstanding: number;
+  isPaid: boolean;
+  isRejected: boolean;
+  status: 'Rejected' | 'Paid' | 'Pending';
+}
+
+const parseRawObjectCandidate = (raw: any): Record<string, any> | null => {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === 'object' ? raw : null;
+};
+
+export const getLinkedPaymentStatus = (
+  doc: any,
+  paymentVouchers: any[] = []
+): LinkedPaymentStatusResult => {
+  if (isRejectedRecord(doc)) {
+    return {
+      totalPaid: 0,
+      outstanding: 0,
+      isPaid: false,
+      isRejected: true,
+      status: 'Rejected'
+    };
+  }
+
+  const docId = doc?.id !== undefined && doc?.id !== null ? String(doc.id) : '';
+  let isSale = false;
+  if (doc?.type === 'Sale') {
+    isSale = true;
+  } else if (doc?.type === 'Purchase') {
+    isSale = false;
+  } else {
+    isSale =
+      Boolean(doc?.customer_name || doc?.invoice_number) &&
+      !Boolean(doc?.vendor_name || doc?.bill_number);
+  }
+
+  const linkedVouchers = (paymentVouchers || []).filter((v: any) => {
+    if (!v || isRejectedRecord(v)) return false;
+    const vItems = parseRawObjectCandidate(v.items_raw !== undefined ? v.items_raw : v.items);
+    if (!vItems || Array.isArray(vItems) || vItems.is_payment_voucher !== true) return false;
+
+    const isCorrectType = isSale
+      ? (v.type === 'Sale' || Boolean(v.customer_name) || Boolean(v.invoice_number))
+      : (v.type === 'Purchase' || Boolean(v.vendor_name) || Boolean(v.bill_number));
+
+    const linkedBills = Array.isArray(vItems.linked_bills) ? vItems.linked_bills.map(String) : [];
+    return Boolean(docId) && isCorrectType && linkedBills.includes(docId);
+  });
+
+  const linkedPaid = linkedVouchers.reduce((sum: number, v: any) => {
+    const vItems = parseRawObjectCandidate(v.items_raw !== undefined ? v.items_raw : v.items);
+    const pDetails = (vItems && !Array.isArray(vItems) ? vItems.payment_details : null) ?? v.payment_details;
+    const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
+    const amt = pArray.reduce((s: number, p: any) => s + (Number(p?.payment_amount) || 0), 0);
+    return sum + amt;
+  }, 0);
+
+  const dItems = parseRawObjectCandidate(doc?.items_raw !== undefined ? doc.items_raw : doc?.items);
+  const directDetails = (dItems && !Array.isArray(dItems) ? dItems.payment_details : null) ?? doc?.payment_details;
+  const directArray = Array.isArray(directDetails) ? directDetails : (directDetails ? [directDetails] : []);
+  const directPaid = directArray.reduce((s: number, p: any) => s + (Number(p?.payment_amount) || 0), 0);
+
+  const totalPaid = linkedPaid + directPaid;
+  const grandTotal = Number(doc?.grand_total || 0);
+  const outstanding = Math.max(0, grandTotal - totalPaid);
+  const isPaid = outstanding <= 0.01 && grandTotal > 0;
+
+  return {
+    totalPaid,
+    outstanding,
+    isPaid,
+    isRejected: false,
+    status: isPaid ? 'Paid' : 'Pending'
+  };
 };
 
 export interface AppSettings {
@@ -58,9 +185,12 @@ export const getAppSettings = (): AppSettings => {
       ''
     ).trim();
 
-    // Check if connected with a registered partner company (RD firm)
+    // Check if connected with a registered partner company (RD firm) — requires Professional entitlement
     const partnerGstin = (parsed.partnerCompanyGstin || '').trim();
-    const isPartnerRegistered = Boolean(parsed.partnerCompanyId && partnerGstin.length > 0);
+    const hasPartnerInvoicingEntitlement = !getActiveRuntimeLicense() || isEntitlementAuthorized('gstPartnerInvoicing');
+    const isPartnerRegistered = Boolean(
+      hasPartnerInvoicingEntitlement && parsed.partnerCompanyId && partnerGstin.length > 0
+    );
     const isOwnRegistered = Boolean(activeGstin.length > 0);
 
     // Business Rule:
@@ -123,7 +253,13 @@ export const getEffectiveCompanyInfo = (activeCompanyObj?: any): EffectiveCompan
   
   const settings = getAppSettings();
   const isOriginalUrd = !origGstin;
-  const hasPartner = Boolean(settings.partnerCompanyId && settings.partnerCompanyGstin && settings.partnerCompanyGstin.trim().length > 0);
+  const hasPartnerInvoicingEntitlement = !getActiveRuntimeLicense() || isEntitlementAuthorized('gstPartnerInvoicing');
+  const hasPartner = Boolean(
+    hasPartnerInvoicingEntitlement &&
+      settings.partnerCompanyId &&
+      settings.partnerCompanyGstin &&
+      settings.partnerCompanyGstin.trim().length > 0
+  );
   
   const partnerCompany = hasPartner ? {
     id: settings.partnerCompanyId!,
@@ -177,6 +313,9 @@ export const linkPartnerCompany = async (
   cid: string, 
   partner: { id: string; name: string; gstin: string; address?: string }
 ) => {
+  if (getActiveRuntimeLicense() && !isEntitlementAuthorized('gstPartnerConnect')) {
+    throw new Error('Connecting a registered GST workspace with an unregistered workspace requires the ZenterPrime Professional plan.');
+  }
   const currentSettings = getAppSettings();
   const updatedSettings = {
     ...currentSettings,
@@ -350,6 +489,10 @@ export const safeSupabaseSave = async (table: string, payload: any, id?: string)
     cleanPayload.company_id = cid;
   }
 
+  if (!id && cleanPayload.is_deleted === undefined && table !== 'profiles' && table !== 'users') {
+    cleanPayload.is_deleted = false;
+  }
+
   const ghostColumns = [
     'type',
     'gst_type',
@@ -367,6 +510,9 @@ export const safeSupabaseSave = async (table: string, payload: any, id?: string)
 
   const res = await operation;
   if (res.error) throw res.error;
+  if (!res.data || (Array.isArray(res.data) && res.data.length === 0)) {
+    throw new Error(`Failed to persist record in ${table}.`);
+  }
   return res;
 };
 
@@ -429,6 +575,7 @@ export const normalizeBill = (data: any) => {
       particulars,
       itemName: particulars,
       name: particulars,
+      alias: it.alias || '',
       hsn,
       hsnCode: hsn,
       qty,
@@ -454,6 +601,8 @@ export const normalizeBill = (data: any) => {
     bill_number: data.bill_number !== undefined ? data.bill_number : docNumber, 
     invoice_number: data.invoice_number !== undefined ? data.invoice_number : docNumber,
     challan_number: data.challan_number !== undefined ? data.challan_number : docNumber,
+    po_number: data.po_number || (typeof itemsRaw === 'object' && itemsRaw !== null ? itemsRaw.po_number : '') || '',
+    purchase_order_id: data.purchase_order_id || (typeof itemsRaw === 'object' && itemsRaw !== null ? itemsRaw.purchase_order_id : null) || null,
     gst_type: gstType,
     items: line_items,
     items_raw: itemsRaw                  
@@ -505,16 +654,22 @@ export const fetchStockItemsWithBalance = async (company_id: string) => {
 
     const normalizedVouchers = [
       ...(purchaseData || []).map((b: any) => {
+        if (isRejectedRecord(b)) return null;
         const norm = normalizeBill(b);
-        return norm ? { ...norm, type: 'Purchase' } : null;
+        if (!norm || isRejectedRecord(norm) || norm.items_raw?.is_payment_voucher === true) return null;
+        return { ...norm, type: 'Purchase' };
       }).filter(Boolean),
       ...(saleData || []).map((s: any) => {
+        if (isRejectedRecord(s)) return null;
         const norm = normalizeBill(s);
-        return norm ? { ...norm, type: 'Sale' } : null;
+        if (!norm || isRejectedRecord(norm) || norm.items_raw?.is_payment_voucher === true) return null;
+        return { ...norm, type: 'Sale' };
       }).filter(Boolean)
     ];
 
-    return stockItems.map((item: any) => {
+    const hydratedStockItems = hydrateStockItemsWithAliases(stockItems, company_id);
+
+    return hydratedStockItems.map((item: any) => {
       let inward = 0;
       let outward = 0;
       const itemNameLower = item.name?.trim().toLowerCase();
@@ -539,7 +694,7 @@ export const fetchStockItemsWithBalance = async (company_id: string) => {
   } catch (err) {
     console.error('Error fetching stock items with balance:', err);
     const { data: stockItems } = await supabase.from('stock_items').select('*').eq('company_id', company_id).eq('is_deleted', false).order('name', { ascending: true });
-    return stockItems || [];
+    return hydrateStockItemsWithAliases(stockItems || [], company_id);
   }
 };
 
@@ -650,8 +805,13 @@ export const ensureStockItems = async (items: any[], company_id: string) => {
       company_id,
       is_deleted: false
     };
-    if (existing) await supabase.from('stock_items').update(payload).eq('id', existing.id);
-    else await supabase.from('stock_items').insert([{ ...payload, in_stock: 0 }]);
+    if (existing) {
+      const { error: updErr } = await supabase.from('stock_items').update(payload).eq('id', existing.id);
+      if (updErr) throw updErr;
+    } else {
+      const { error: insErr } = await supabase.from('stock_items').insert([{ ...payload, in_stock: 0 }]);
+      if (insErr) throw insErr;
+    }
   }
 };
 
@@ -671,9 +831,11 @@ export const ensureParty = async (name: string, type: 'customer' | 'vendor', com
     if (byId) {
       const pType = (byId.party_type || '').toLowerCase();
       if (type === 'customer' && pType === 'vendor') {
-        await supabase.from('vendors').update({ party_type: 'both', is_customer: true }).eq('id', byId.id);
+        const { error } = await supabase.from('vendors').update({ party_type: 'both', is_customer: true }).eq('id', byId.id);
+        if (error) throw error;
       } else if (type === 'vendor' && pType === 'customer') {
-        await supabase.from('vendors').update({ party_type: 'both' }).eq('id', byId.id);
+        const { error } = await supabase.from('vendors').update({ party_type: 'both' }).eq('id', byId.id);
+        if (error) throw error;
       }
       return;
     }
@@ -691,9 +853,11 @@ export const ensureParty = async (name: string, type: 'customer' | 'vendor', com
   if (existingVendor) {
     const pType = (existingVendor.party_type || '').toLowerCase();
     if (type === 'customer' && pType === 'vendor') {
-      await supabase.from('vendors').update({ party_type: 'both', is_customer: true }).eq('id', existingVendor.id);
+      const { error } = await supabase.from('vendors').update({ party_type: 'both', is_customer: true }).eq('id', existingVendor.id);
+      if (error) throw error;
     } else if (type === 'vendor' && pType === 'customer') {
-      await supabase.from('vendors').update({ party_type: 'both' }).eq('id', existingVendor.id);
+      const { error } = await supabase.from('vendors').update({ party_type: 'both' }).eq('id', existingVendor.id);
+      if (error) throw error;
     }
     return;
   }
@@ -772,9 +936,17 @@ export const syncTransactionToCashbook = async (transaction: any) => {
       raw_data: { incomeRows, expenseRows, date },
       is_deleted: false
     };
-    if (cashbookId) await supabase.from('cashbooks').update(payload).eq('id', cashbookId);
-    else await supabase.from('cashbooks').insert([payload]);
-  } catch (err) { console.error("Cashbook Sync Error:", err); }
+    if (cashbookId) {
+      const { error } = await supabase.from('cashbooks').update(payload).eq('id', cashbookId);
+      if (error) throw error;
+    } else {
+      const { error } = await supabase.from('cashbooks').insert([payload]);
+      if (error) throw error;
+    }
+  } catch (err) {
+    console.error("Cashbook Sync Error:", err);
+    throw err;
+  }
 };
 
 export const unsyncTransactionFromCashbook = async (transaction: any) => {
@@ -796,7 +968,8 @@ export const unsyncTransactionFromCashbook = async (transaction: any) => {
     expenseRows = expenseRows.filter((r: any) => !r.particulars?.includes(termToMatch));
 
     if (incomeRows.length === 0 && expenseRows.length === 0) {
-      await supabase.from('cashbooks').update({ is_deleted: true }).eq('id', existing.id);
+      const { error } = await supabase.from('cashbooks').update({ is_deleted: true }).eq('id', existing.id);
+      if (error) throw error;
     } else {
       const payload = {
         income_total: incomeRows.reduce((acc: number, r: any) => acc + (Number(r.amount) || 0), 0),
@@ -804,10 +977,12 @@ export const unsyncTransactionFromCashbook = async (transaction: any) => {
         balance: incomeRows.reduce((acc: number, r: any) => acc + (Number(r.amount) || 0), 0) - expenseRows.reduce((acc: number, r: any) => acc + (Number(r.amount) || 0), 0),
         raw_data: { incomeRows, expenseRows, date }
       };
-      await supabase.from('cashbooks').update(payload).eq('id', existing.id);
+      const { error } = await supabase.from('cashbooks').update(payload).eq('id', existing.id);
+      if (error) throw error;
     }
   } catch (err) {
     console.error("Cashbook Unsync Error:", err);
+    throw err;
   }
 };
 
@@ -985,4 +1160,35 @@ export const enrichTransactionsWithMasterData = (
   });
 };
 
+const parseSortTimestampMs = (val: any): number => {
+  if (!val) return 0;
+  const ms = new Date(val).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+};
 
+export const compareTransactionsNewestFirst = (a: any, b: any): number => {
+  const createdA = parseSortTimestampMs(a?.created_at || a?.raw?.created_at);
+  const createdB = parseSortTimestampMs(b?.created_at || b?.raw?.created_at);
+  if (createdA !== createdB) {
+    return createdB - createdA;
+  }
+
+  const dateA = parseSortTimestampMs(a?.date || a?.raw?.date);
+  const dateB = parseSortTimestampMs(b?.date || b?.raw?.date);
+  if (dateA !== dateB) {
+    return dateB - dateA;
+  }
+
+  const docA = String(
+    a?.invoice_number || a?.bill_number || a?.order_number || a?.challan_number || a?.voucher_no || ''
+  );
+  const docB = String(
+    b?.invoice_number || b?.bill_number || b?.order_number || b?.challan_number || b?.voucher_no || ''
+  );
+  return docB.localeCompare(docA, undefined, { numeric: true, sensitivity: 'base' });
+};
+
+export const sortTransactionsNewestFirst = <T>(items: T[]): T[] => {
+  if (!Array.isArray(items)) return [];
+  return [...items].sort(compareTransactionsNewestFirst);
+};

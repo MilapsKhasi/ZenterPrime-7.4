@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Search, Loader2, ShoppingCart, Package, Users, Receipt, ReceiptText, Clock, BadgeIndianRupee, LayoutDashboard, ShieldAlert, X, Menu, ArrowUp, ArrowDown, CheckCircle2, Plus, Lock } from 'lucide-react';
-import { getActiveCompanyId, formatDate, normalizeBill, formatCurrency } from '../utils/helpers';
+import { Search, Loader2, ShoppingCart, Package, Users, Receipt, ReceiptText, Clock, BadgeIndianRupee, LayoutDashboard, ShieldAlert, X, Menu, ArrowUp, ArrowDown, CheckCircle2, Plus, Lock, XCircle } from 'lucide-react';
+import { getActiveCompanyId, formatDate, normalizeBill, formatCurrency, isRejectedRecord, getLinkedPaymentStatus, sortTransactionsNewestFirst } from '../utils/helpers';
 import DateFilter from '../components/DateFilter';
 import Modal from '../components/Modal';
 import BillForm from '../components/BillForm';
@@ -13,10 +13,13 @@ import EmptyState from '../components/EmptyState';
 import { supabase } from '../lib/supabase';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useCompany } from '../context/CompanyContext';
 
 const Dashboard = () => {
   const { isReadOnly } = useLicense();
   const { investigationMode, isBannerDismissed, dismissBanner, verifyAction } = useSecurityDemo();
+  const { activeCompany } = useCompany();
+  const activeCid = activeCompany?.id || getActiveCompanyId();
   const [stats, setStats] = useState({ 
     totalSales: 0,
     totalPurchases: 0, 
@@ -40,7 +43,7 @@ const Dashboard = () => {
 
   const loadData = async () => {
     setLoading(true);
-    const cid = getActiveCompanyId();
+    const cid = activeCid || getActiveCompanyId();
     if (!cid) {
       setLoading(false);
       return;
@@ -69,8 +72,8 @@ const Dashboard = () => {
       const { count: itemCount } = await supabase.from('stock_items').select('*', { count: 'exact', head: true }).eq('company_id', cid).eq('is_deleted', false);
 
       const allPaymentVouchers = [
-        ...(bills || []).map((b: any) => normalizeBill(b)).filter((b: any) => b?.items_raw?.is_payment_voucher === true),
-        ...(sales || []).map((s: any) => normalizeBill(s)).filter((s: any) => s?.items_raw?.is_payment_voucher === true)
+        ...(bills || []).map((b: any) => normalizeBill(b)).filter((b: any) => !isRejectedRecord(b) && b?.items_raw?.is_payment_voucher === true),
+        ...(sales || []).map((s: any) => normalizeBill(s)).filter((s: any) => !isRejectedRecord(s) && s?.items_raw?.is_payment_voucher === true)
       ];
 
       const actualPurchases = (bills || []).map((b: any) => {
@@ -83,43 +86,34 @@ const Dashboard = () => {
         return norm ? { ...norm, type: 'Sale' } : null;
       }).filter((s: any) => s && !s.items_raw?.is_payment_voucher) as any[];
 
-      const getInvoiceOutstanding = (invoice: any) => {
-        const isSale = invoice.type === 'Sale';
-        const linkedVouchers = allPaymentVouchers.filter(v => {
-          const isCorrectType = isSale ? (v.type === 'Sale' || v.customer_name) : (v.type === 'Purchase' || v.vendor_name);
-          return isCorrectType && v.items_raw?.linked_bills?.includes(invoice.id);
-        });
-        const totalPaid = linkedVouchers.reduce((sum, v) => {
-          const pDetails = v.items_raw?.payment_details;
-          const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
-          const amt = pArray.reduce((s: number, p: any) => s + (Number(p.payment_amount) || 0), 0);
-          return sum + amt;
-        }, 0);
-        return Math.max(0, Number(invoice.grand_total || 0) - totalPaid);
-      };
+      const activePurchases = actualPurchases.filter((b: any) => !isRejectedRecord(b));
+      const activeSales = actualSales.filter((s: any) => !isRejectedRecord(s));
 
-      const payables = actualPurchases.reduce((acc, v) => acc + getInvoiceOutstanding(v), 0);
-      const receivables = actualSales.reduce((acc, v) => acc + getInvoiceOutstanding(v), 0);
+      const getInvoiceOutstanding = (invoice: any) =>
+        getLinkedPaymentStatus(invoice, allPaymentVouchers).outstanding;
+
+      const payables = activePurchases.reduce((acc, v) => acc + getInvoiceOutstanding(v), 0);
+      const receivables = activeSales.reduce((acc, v) => acc + getInvoiceOutstanding(v), 0);
 
       setStats({ 
-        totalSales: actualSales.reduce((acc, b) => acc + Number(b.grand_total || 0), 0), 
-        totalPurchases: actualPurchases.reduce((acc, b) => acc + Number(b.grand_total || 0), 0), 
+        totalSales: activeSales.reduce((acc, b) => acc + Number(b.grand_total || 0), 0), 
+        totalPurchases: activePurchases.reduce((acc, b) => acc + Number(b.grand_total || 0), 0), 
         payables, 
         receivables, 
-        gstPaid: actualPurchases.reduce((acc, v) => acc + Number(v.total_gst || 0), 0),
+        gstPaid: activePurchases.reduce((acc, v) => acc + Number(v.total_gst || 0), 0),
         totalVendors: vendorCount || 0,
         totalCustomers: customerCount || 0,
         stockItems: itemCount || 0
       });
 
-      setSalesList(actualSales);
-      setPurchasesList(actualPurchases);
+      setSalesList(activeSales);
+      setPurchasesList(activePurchases);
 
       const combined = [
-        ...actualPurchases.map(p => ({ ...p, status: getInvoiceOutstanding(p) === 0 && Number(p.grand_total || 0) > 0 ? 'Paid' : 'Pending' })),
-        ...actualSales.map(s => ({ ...s, status: getInvoiceOutstanding(s) === 0 && Number(s.grand_total || 0) > 0 ? 'Paid' : 'Pending' }))
+        ...actualPurchases.map(p => ({ ...p, status: getLinkedPaymentStatus(p, allPaymentVouchers).status })),
+        ...actualSales.map(s => ({ ...s, status: getLinkedPaymentStatus(s, allPaymentVouchers).status }))
       ];
-      setRecentVouchers(combined.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+      setRecentVouchers(sortTransactionsNewestFirst(combined));
     } catch (err: any) {
       console.error("Dashboard error:", err);
     } finally {
@@ -130,8 +124,16 @@ const Dashboard = () => {
   useEffect(() => {
     loadData();
     window.addEventListener('appSettingsChanged', loadData);
-    return () => window.removeEventListener('appSettingsChanged', loadData);
-  }, [dateRange]);
+    window.addEventListener('workspaceSynced', loadData);
+    window.addEventListener('partiesUpdated', loadData);
+    window.addEventListener('stockUpdated', loadData);
+    return () => {
+      window.removeEventListener('appSettingsChanged', loadData);
+      window.removeEventListener('workspaceSynced', loadData);
+      window.removeEventListener('partiesUpdated', loadData);
+      window.removeEventListener('stockUpdated', loadData);
+    };
+  }, [dateRange, activeCid]);
 
   const filteredVouchers = recentVouchers.filter(v => {
     const search = searchQuery.toLowerCase();
@@ -164,7 +166,7 @@ const Dashboard = () => {
   return (
     <div className="space-y-6">
       {/* Sales Invoice Modal */}
-      <Modal isOpen={isSalesModalOpen} onClose={() => setIsSalesModalOpen(false)} title="New Sales Invoice" maxWidth="max-w-5xl">
+      <Modal isOpen={isSalesModalOpen} onClose={() => setIsSalesModalOpen(false)} title="New Sales Invoice" maxWidth="max-w-7xl">
         <SalesInvoiceForm 
           onSubmit={(inv, shouldPrint, isSaveAndNew) => { 
             if (!isSaveAndNew) setIsSalesModalOpen(false); 
@@ -175,7 +177,7 @@ const Dashboard = () => {
       </Modal>
 
       {/* Purchase Bill Modal */}
-      <Modal isOpen={isPurchaseModalOpen} onClose={() => setIsPurchaseModalOpen(false)} title="New Purchase Bill" maxWidth="max-w-5xl">
+      <Modal isOpen={isPurchaseModalOpen} onClose={() => setIsPurchaseModalOpen(false)} title="New Purchase Bill" maxWidth="max-w-7xl">
         <BillForm 
           onSubmit={(bill, isSaveAndNew) => { 
             if (!isSaveAndNew) setIsPurchaseModalOpen(false); 
@@ -294,14 +296,19 @@ const Dashboard = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm text-slate-700 dark:text-slate-300">
                 {filteredVouchers.map((v) => {
-                  const isPaid = v.status === 'Paid';
+                  const isRejected = v.status === 'Rejected' || isRejectedRecord(v);
+                  const isPaid = !isRejected && v.status === 'Paid';
                   const isSale = v.type === 'Sale';
                   const amt = Number(v.grand_total || 0);
                   const wholeStr = Math.floor(amt).toLocaleString('en-IN');
                   const decimalStr = (amt % 1).toFixed(2).substring(1);
 
                   return (
-                    <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                    <tr key={v.id} className={`transition-colors ${
+                      isRejected
+                        ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}>
                       <td className="py-4 px-6 text-sm text-slate-700 dark:text-slate-300 whitespace-nowrap">{formatDate(v.date)}</td>
                       <td className="py-4 px-6 whitespace-nowrap">
                         {isSale ? (
@@ -323,7 +330,12 @@ const Dashboard = () => {
                         <span className="text-slate-500 dark:text-slate-400 text-xs font-medium">{decimalStr}</span>
                       </td>
                       <td className="py-4 px-6 text-center whitespace-nowrap">
-                        {isPaid ? (
+                        {isRejected ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400 text-xs font-semibold border border-rose-200 dark:border-rose-800/60">
+                            <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                            Rejected
+                          </span>
+                        ) : isPaid ? (
                           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-xs font-semibold border border-emerald-200/60 dark:border-emerald-900/40">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                             Paid

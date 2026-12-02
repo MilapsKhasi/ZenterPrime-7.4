@@ -2,7 +2,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Search, History, Trash2, Edit, Eye, Package, Maximize2, Minimize2, Plus, TrendingUp, TrendingDown, Layers, ArrowDownLeft, ArrowUpRight, ArrowLeft, Lock } from 'lucide-react';
-import { getActiveCompanyId, formatDate, normalizeBill, syncInvoiceItemsToItemsTable } from '../utils/helpers';
+import { getActiveCompanyId, formatDate, normalizeBill, syncInvoiceItemsToItemsTable, isRejectedRecord, sortTransactionsNewestFirst } from '../utils/helpers';
+import { hydrateStockItemsWithAliases, saveStockItemRecord } from '../utils/itemAlias';
 import Modal from '../components/Modal';
 import StockForm from '../components/StockForm';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -11,12 +12,14 @@ import PageHeader from '../components/PageHeader';
 import { supabase } from '../lib/supabase';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useCompany } from '../context/CompanyContext';
 
 const Stock = () => {
   const location = useLocation();
   const { isReadOnly } = useLicense();
   const { verifyAction } = useSecurityDemo();
-  const cid = getActiveCompanyId();
+  const { activeCompany } = useCompany();
+  const cid = activeCompany?.id || getActiveCompanyId();
   const [items, setItems] = useState<any[]>([]);
   const [vouchers, setVouchers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,42 +64,50 @@ const Stock = () => {
 
   const loadData = async () => {
     setLoading(true);
-    const cid = getActiveCompanyId();
-    if (!cid) return;
+    const activeCid = cid || getActiveCompanyId();
+    if (!activeCid) {
+      setLoading(false);
+      return;
+    }
     try {
       const [{ data: purchaseData }, { data: saleData }] = await Promise.all([
-        supabase.from('purchase_bills').select('*').eq('company_id', cid).eq('is_deleted', false),
-        supabase.from('sales_invoices').select('*').eq('company_id', cid).eq('is_deleted', false)
+        supabase.from('purchase_bills').select('*').eq('company_id', activeCid).eq('is_deleted', false),
+        supabase.from('sales_invoices').select('*').eq('company_id', activeCid).eq('is_deleted', false)
       ]);
 
       // Sync any items from external invoices into stock_items before displaying
       if (saleData && saleData.length > 0) {
-        await syncInvoiceItemsToItemsTable(saleData, cid);
+        await syncInvoiceItemsToItemsTable(saleData, activeCid);
       }
 
       const { data: stockItems } = await supabase
         .from('stock_items')
         .select('*')
-        .eq('company_id', cid)
+        .eq('company_id', activeCid)
         .eq('is_deleted', false)
         .order('name', { ascending: true });
       
       const normalizedVouchers = [
         ...(purchaseData || []).map((b: any) => {
+          if (isRejectedRecord(b)) return null;
           const norm = normalizeBill(b);
-          return norm ? { ...norm, type: 'Purchase' } : null;
+          if (!norm || isRejectedRecord(norm) || norm.items_raw?.is_payment_voucher === true) return null;
+          return { ...norm, type: 'Purchase' };
         }).filter(Boolean),
         ...(saleData || []).map((s: any) => {
+          if (isRejectedRecord(s)) return null;
           const norm = normalizeBill(s);
-          return norm ? { ...norm, type: 'Sale' } : null;
+          if (!norm || isRejectedRecord(norm) || norm.items_raw?.is_payment_voucher === true) return null;
+          return { ...norm, type: 'Sale' };
         }).filter(Boolean)
       ];
 
-      setItems(stockItems || []);
+      const hydratedStockItems = hydrateStockItemsWithAliases(stockItems || [], activeCid);
+      setItems(hydratedStockItems);
       setVouchers(normalizedVouchers);
       
-      if (stockItems && stockItems.length > 0 && !selectedId) {
-        setSelectedId(String(stockItems[0].id));
+      if (hydratedStockItems.length > 0 && !selectedId) {
+        setSelectedId(String(hydratedStockItems[0].id));
       }
     } catch (err) {
       console.error("Stock load error:", err);
@@ -109,16 +120,25 @@ const Stock = () => {
     loadData();
     window.addEventListener('appSettingsChanged', loadData);
     window.addEventListener('stockUpdated', loadData);
+    window.addEventListener('workspaceSynced', loadData);
     return () => {
       window.removeEventListener('appSettingsChanged', loadData);
       window.removeEventListener('stockUpdated', loadData);
+      window.removeEventListener('workspaceSynced', loadData);
     };
   }, [cid]);
 
   const selectedItem = items.find(i => String(i.id) === String(selectedId));
 
   const filteredItems = useMemo(() => {
-    return items.filter(i => i.name?.toLowerCase().includes(searchQuery.toLowerCase()));
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(i =>
+      i.name?.toLowerCase().includes(q) ||
+      i.alias?.toLowerCase().includes(q) ||
+      i.sku?.toLowerCase().includes(q) ||
+      i.hsn?.toLowerCase().includes(q)
+    );
   }, [items, searchQuery]);
 
   useEffect(() => {
@@ -160,25 +180,26 @@ const Stock = () => {
   }, [filteredItems, selectedId, selectedItem, isModalOpen, deleteDialog.isOpen, isReadOnly]);
 
   const handleSaveItem = async (itemData: any, isSaveAndNew?: boolean) => {
-    const cid = getActiveCompanyId();
-    let res;
-    if (editingItem) {
-      res = await supabase.from('stock_items').update({ ...itemData }).eq('id', editingItem.id);
-      if (res.error && (res.error.message?.includes('selling_price') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
-        const { selling_price, ...cleanData } = itemData;
-        res = await supabase.from('stock_items').update(cleanData).eq('id', editingItem.id);
-      }
-    } else {
-      res = await supabase.from('stock_items').insert([{ ...itemData, company_id: cid }]);
-      if (res.error && (res.error.message?.includes('selling_price') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
-        const { selling_price, ...cleanData } = itemData;
-        res = await supabase.from('stock_items').insert([{ ...cleanData, company_id: cid }]);
-      }
+    const activeCid = cid || getActiveCompanyId();
+    if (!activeCid) {
+      alert('No active workspace context.');
+      return;
     }
-    loadData();
-    if (!isSaveAndNew) {
-      setIsModalOpen(false);
-      setEditingItem(null);
+    try {
+      const res = await saveStockItemRecord({
+        companyId: activeCid,
+        itemData,
+        editingId: editingItem?.id || null
+      });
+      if (res.error) throw res.error;
+      window.dispatchEvent(new Event('stockUpdated'));
+      await loadData();
+      if (!isSaveAndNew) {
+        setIsModalOpen(false);
+        setEditingItem(null);
+      }
+    } catch (err: any) {
+      alert('Error saving stock item: ' + (err?.message || 'Unknown error'));
     }
   };
 
@@ -188,9 +209,15 @@ const Stock = () => {
     setDeleteDialog({ isOpen: false, item: null });
 
     verifyAction('Delete Stock Item', async () => {
-      await supabase.from('stock_items').update({ is_deleted: true }).eq('id', itemToDelete.id);
-      loadData();
-      if (selectedId === String(itemToDelete.id)) setSelectedId(null);
+      try {
+        const { error } = await supabase.from('stock_items').update({ is_deleted: true }).eq('id', itemToDelete.id);
+        if (error) throw error;
+        window.dispatchEvent(new Event('stockUpdated'));
+        loadData();
+        if (selectedId === String(itemToDelete.id)) setSelectedId(null);
+      } catch (err: any) {
+        alert('Error deleting stock item: ' + (err?.message || 'Unknown error'));
+      }
     });
   };
 
@@ -222,7 +249,7 @@ const Stock = () => {
     const stockBalance = (Number(selectedItem.in_stock) || 0) + inwardTotal - outwardTotal;
 
     return { 
-      transactions: transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()), 
+      transactions: sortTransactionsNewestFirst(transactions), 
       inwardTotal,
       outwardTotal,
       stockBalance
@@ -283,9 +310,10 @@ const Stock = () => {
                 {filteredItems.map((item) => {
                     let inward = 0; let outward = 0;
                     vouchers.forEach(v => { v.items?.forEach((it: any) => {
-                    if (it.itemName?.toLowerCase() === item.name?.toLowerCase()) {
-                        if (v.type === 'Purchase') inward += Number(it.qty || 0);
-                        else outward += Number(it.qty || 0);
+                    const itName = (it.particulars || it.itemName || it.name || '').trim().toLowerCase();
+                    if (itName && itName === item.name?.trim().toLowerCase()) {
+                        if (v.type === 'Purchase') inward += Number(it.qty || it.quantity || 0);
+                        else outward += Number(it.qty || it.quantity || 0);
                     }
                     });});
                     const currentBalance = (Number(item.in_stock) || 0) + inward - outward;
@@ -311,6 +339,11 @@ const Stock = () => {
                       }`}
                     >
                         <h3 className={`font-medium capitalize text-[11px] truncate mb-1 ${isSelected ? 'text-amber-950 dark:text-white font-bold' : 'text-slate-700 dark:text-slate-200'}`}>{item.name}</h3>
+                        {item.alias && (
+                          <p className={`text-[10px] truncate mb-1 ${isSelected ? 'text-amber-900/80 dark:text-amber-200/80' : 'text-slate-400 dark:text-slate-500'}`}>
+                            Alias: {item.alias}
+                          </p>
+                        )}
                         <div className="flex justify-between items-end">
                             <span className={`text-[10px] font-medium capitalize tracking-tighter ${isSelected ? 'text-amber-800/80 dark:text-amber-300/80 font-medium' : 'text-slate-400 dark:text-slate-500'}`}>Hsn: {item.hsn || 'N/A'}</span>
                             <span className={`font-mono text-lg font-bold leading-none ${isSelected ? 'text-amber-950 dark:text-amber-300' : 'text-blue-600 dark:text-blue-400'}`}>
@@ -337,9 +370,14 @@ const Stock = () => {
                     </div>
                     <div className="truncate">
                         <h2 className="text-base sm:text-xl font-medium text-slate-900 dark:text-white capitalize tracking-tight truncate">{selectedItem.name}</h2>
-                        <div className="flex items-center space-x-2 mt-1">
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
                         <span className="text-[9px] font-medium text-slate-400 dark:text-slate-500 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded capitalize">Hsn {selectedItem.hsn || 'N/A'}</span>
                         <span className="text-[9px] font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 border border-blue-100 dark:border-blue-800 px-2 py-0.5 rounded capitalize">Sku {selectedItem.sku || 'N/A'}</span>
+                        {selectedItem.alias && (
+                          <span className="text-[9px] font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded">
+                            Alias: {selectedItem.alias}
+                          </span>
+                        )}
                         </div>
                     </div>
                     </div>

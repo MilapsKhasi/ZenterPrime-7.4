@@ -21,4 +21,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     list: (payload) => ipcRenderer.invoke('device-security:list', payload),
     revoke: (payload) => ipcRenderer.invoke('device-security:revoke', payload),
   },
+  license: {
+    status: (payload) => ipcRenderer.invoke('license:status', payload),
+    activate: (payload) => ipcRenderer.invoke('license:activate', payload),
+    heartbeat: (payload) => ipcRenderer.invoke('license:heartbeat', payload),
+    transfer: (payload) => ipcRenderer.invoke('license:transfer', payload),
+    clearCache: (payload) => ipcRenderer.invoke('license:clear-cache', payload),
+  },
 });

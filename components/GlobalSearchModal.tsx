@@ -5,7 +5,8 @@ import {
   Package, X, ArrowRight, Loader2, Tag
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { getActiveCompanyId, formatCurrency, formatDate } from '../utils/helpers';
+import { getActiveCompanyId, formatCurrency, formatDate, isRejectedRecord } from '../utils/helpers';
+import { hydrateStockItemsWithAliases, normalizeAlias } from '../utils/itemAlias';
 
 interface GlobalSearchModalProps {
   isOpen: boolean;
@@ -103,6 +104,7 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
       // 1. Sales Invoices (non-payment vouchers)
       (salesData || []).forEach((item: any) => {
         const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
+        const rejected = isRejectedRecord(item);
         if (isVoucher) {
           // It's a Receipt Voucher
           const invNo = item.invoice_number || 'REC-';
@@ -116,11 +118,13 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
               category: 'payments',
               title: `Receipt ${invNo}`,
               subtitle: `From: ${custName}`,
-              detail: desc || 'Receipt Payment Entry',
+              detail: rejected ? 'Status: Rejected' : (desc || 'Receipt Payment Entry'),
               date: item.date,
               amount: amt,
-              badge: 'Receipt',
-              badgeColor: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400',
+              badge: rejected ? 'Rejected Receipt' : 'Receipt',
+              badgeColor: rejected
+                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400',
               rawItem: item,
               navigationPath: '/receive-payment'
             });
@@ -137,11 +141,13 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
               category: 'sales',
               title: `Sales Invoice ${invNo}`,
               subtitle: `Customer: ${custName}`,
-              detail: `Status: ${item.status || 'Unpaid'}`,
+              detail: `Status: ${rejected ? 'Rejected' : (item.status || 'Unpaid')}`,
               date: item.date,
               amount: amt,
-              badge: 'Sales Invoice',
-              badgeColor: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400',
+              badge: rejected ? 'Rejected Invoice' : 'Sales Invoice',
+              badgeColor: rejected
+                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                : 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400',
               rawItem: item,
               navigationPath: '/sales'
             });
@@ -152,6 +158,7 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
       // 2. Purchase Bills (non-payment vouchers)
       (purchaseData || []).forEach((item: any) => {
         const isVoucher = item.items && (item.items as any).is_payment_voucher === true;
+        const rejected = isRejectedRecord(item);
         if (isVoucher) {
           // It's a Payment Voucher
           const billNo = item.bill_number || 'PAY-';
@@ -165,11 +172,13 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
               category: 'payments',
               title: `Payment ${billNo}`,
               subtitle: `To: ${vendName}`,
-              detail: desc || 'Pay Supplier Entry',
+              detail: rejected ? 'Status: Rejected' : (desc || 'Pay Supplier Entry'),
               date: item.date,
               amount: amt,
-              badge: 'Payment',
-              badgeColor: 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400',
+              badge: rejected ? 'Rejected Payment' : 'Payment',
+              badgeColor: rejected
+                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400',
               rawItem: item,
               navigationPath: '/make-payment'
             });
@@ -186,11 +195,13 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
               category: 'purchases',
               title: `Purchase Bill ${billNo}`,
               subtitle: `Vendor: ${vendName}`,
-              detail: `Status: ${item.status || 'Unpaid'}`,
+              detail: `Status: ${rejected ? 'Rejected' : (item.status || 'Unpaid')}`,
               date: item.date,
               amount: amt,
-              badge: 'Purchase Bill',
-              badgeColor: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400',
+              badge: rejected ? 'Rejected Bill' : 'Purchase Bill',
+              badgeColor: rejected
+                ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                : 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400',
               rawItem: item,
               navigationPath: '/bills'
             });
@@ -233,18 +244,19 @@ const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, onClose }
       });
 
       // 4. Stock Items
-      (stockData || []).forEach((stock: any) => {
+      hydrateStockItemsWithAliases(stockData || [], cid).forEach((stock: any) => {
         const name = stock.name || '';
+        const alias = normalizeAlias(stock.alias);
         const sku = stock.sku || stock.item_code || '';
         const category = stock.category || '';
 
-        if (!term || name.toLowerCase().includes(term) || sku.toLowerCase().includes(term) || category.toLowerCase().includes(term)) {
+        if (!term || name.toLowerCase().includes(term) || alias.toLowerCase().includes(term) || sku.toLowerCase().includes(term) || category.toLowerCase().includes(term)) {
           allResults.push({
             id: stock.id,
             category: 'stock',
             title: name,
-            subtitle: `Stock Item ${sku ? `• SKU: ${sku}` : ''}`,
-            detail: `Price: ${formatCurrency(stock.sale_price || 0)} ${stock.unit ? `per ${stock.unit}` : ''}`,
+            subtitle: `Stock Item${alias ? ` • Alias: ${alias}` : ''}${sku ? ` • SKU: ${sku}` : ''}`,
+            detail: `Price: ${formatCurrency(stock.sale_price || stock.selling_price || 0)} ${stock.unit ? `per ${stock.unit}` : ''}`,
             badge: category || 'Stock Item',
             badgeColor: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
             rawItem: stock,

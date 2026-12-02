@@ -17,6 +17,7 @@ import {
   downloadBackupPackage 
 } from '../utils/backupRestoreHelper';
 import { BackupRestoreModal } from './BackupRestoreModal';
+import { useLicense } from '../context/LicenseContext';
 
 interface ExportDataModalProps {
   isOpen: boolean;
@@ -25,6 +26,8 @@ interface ExportDataModalProps {
 
 export const ExportDataModal: React.FC<ExportDataModalProps> = ({ isOpen, onClose }) => {
   const { activeCompany } = useCompany();
+  const { hasEntitlement } = useLicense();
+  const canExportWorkspace = hasEntitlement('workspaceExport');
   const [loading, setLoading] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string>('');
@@ -131,6 +134,7 @@ export const ExportDataModal: React.FC<ExportDataModalProps> = ({ isOpen, onClos
 
   // 1. Export Excel File (.xlsx)
   const handleExportExcel = async () => {
+    if (!canExportWorkspace) return;
     try {
       setExportingFormat('excel');
       setSuccessMessage('');
@@ -147,6 +151,7 @@ export const ExportDataModal: React.FC<ExportDataModalProps> = ({ isOpen, onClos
 
   // 2. Export CSV (.zip package of all CSV files)
   const handleExportCSV = async () => {
+    if (!canExportWorkspace) return;
     try {
       setExportingFormat('csv');
       setSuccessMessage('');
@@ -163,6 +168,7 @@ export const ExportDataModal: React.FC<ExportDataModalProps> = ({ isOpen, onClos
 
   // 3. Export JSON (.json)
   const handleExportJSON = () => {
+    if (!canExportWorkspace) return;
     try {
       setExportingFormat('json');
       setSuccessMessage('');
@@ -216,6 +222,7 @@ export const ExportDataModal: React.FC<ExportDataModalProps> = ({ isOpen, onClos
 
   // 4. Create Complete Database Backup
   const handleCreateFullBackup = async () => {
+    if (!canExportWorkspace) return;
     try {
       setExportingFormat('backup');
       setSuccessMessage('');
@@ -228,6 +235,10 @@ export const ExportDataModal: React.FC<ExportDataModalProps> = ({ isOpen, onClos
       setExportingFormat(null);
     }
   };
+
+  if (!canExportWorkspace) {
+    return null;
+  }
 
   return (
     <>

@@ -67,7 +67,15 @@ const Companies = () => {
     }
   };
 
-  useEffect(() => { loadData(); }, []);
+  useEffect(() => {
+    loadData();
+    window.addEventListener('workspaceSynced', loadData);
+    window.addEventListener('companyUpdated', loadData);
+    return () => {
+      window.removeEventListener('workspaceSynced', loadData);
+      window.removeEventListener('companyUpdated', loadData);
+    };
+  }, []);
 
   const handleOpenCreate = () => {
     verifyAction('Create Workspace', () => {
@@ -117,7 +125,7 @@ const Companies = () => {
         const { error: err } = await supabase.from('companies').update(payload).eq('id', editingCompany.id);
         error = err;
       } else {
-        const { error: err } = await supabase.from('companies').insert([payload]).select();
+        const { error: err } = await supabase.from('companies').insert([{ ...payload, is_deleted: false }]).select();
         error = err;
       }
 

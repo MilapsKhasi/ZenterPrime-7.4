@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, AlertCircle, KeyRound, X } from 'lucide-react';
+import { Loader2, AlertCircle, KeyRound, X, ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
 import { supabase, setDeviceVerifiedSession } from '../lib/supabase';
 import { ensureIDBUserScope } from '../lib/idb';
+import { activateLicenseKey, clearAllAccountLicenseCache, validateLicenseKeyFormat } from '../lib/licensing';
 import { useDeviceVerification } from '../context/DeviceVerificationContext';
 
 type AuthStep = 'login' | 'signup';
@@ -11,6 +12,8 @@ const Auth = () => {
   const [authStep, setAuthStep] = useState<AuthStep>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showLicenseField, setShowLicenseField] = useState(false);
+  const [licenseKey, setLicenseKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,14 +28,11 @@ const Auth = () => {
   const navigate = useNavigate();
   const { refreshDeviceStatus } = useDeviceVerification();
 
-  const clearPreAuthFlags = () => {
+  const clearPreAuthFlags = async () => {
     localStorage.removeItem('use_offline_mode');
-    localStorage.removeItem('zenter_license_status');
-    localStorage.removeItem('zenter_trial_created_at');
-    localStorage.removeItem('zenter_trial_expires_at');
-    localStorage.removeItem('zenter_license_type');
     localStorage.removeItem('zenter_investigation_mode');
     localStorage.removeItem('device_last_verified');
+    await clearAllAccountLicenseCache();
     if (localStorage.getItem('activeCompanyId') === 'local-company-1') {
       localStorage.removeItem('activeCompanyId');
       localStorage.removeItem('activeCompanyName');
@@ -47,9 +47,18 @@ const Auth = () => {
       return;
     }
 
+    const trimmedKey = licenseKey.trim();
+    if (trimmedKey) {
+      const keyFormat = validateLicenseKeyFormat(trimmedKey);
+      if (!keyFormat.valid) {
+        setError(keyFormat.error || 'Invalid license key format.');
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
-    clearPreAuthFlags();
+    await clearPreAuthFlags();
     setDeviceVerifiedSession(false);
 
     try {
@@ -76,6 +85,22 @@ const Auth = () => {
           );
         } catch (upsertErr) {
           console.warn('Upsert users table notice:', upsertErr);
+        }
+
+        if (trimmedKey) {
+          const activationRes = await activateLicenseKey(trimmedKey);
+          if (!activationRes.success) {
+            setError(activationRes.error || 'License key verification failed. Check your key or clear the field to sign in without activating.');
+            return;
+          }
+        }
+
+        if (trimmedKey) {
+          const activationRes = await activateLicenseKey(trimmedKey);
+          if (!activationRes.success) {
+            setError(activationRes.error || 'Account created, but license key verification failed. Check the key or clear it to continue on your 14-day trial.');
+            return;
+          }
         }
 
         await refreshDeviceStatus(true);
@@ -115,8 +140,17 @@ const Auth = () => {
       return;
     }
 
+    const trimmedKey = licenseKey.trim();
+    if (trimmedKey) {
+      const keyFormat = validateLicenseKeyFormat(trimmedKey);
+      if (!keyFormat.valid) {
+        setError(keyFormat.error || 'Invalid license key format.');
+        return;
+      }
+    }
+
     setLoading(true);
-    clearPreAuthFlags();
+    await clearPreAuthFlags();
     setDeviceVerifiedSession(false);
 
     try {
@@ -182,7 +216,7 @@ const Auth = () => {
           );
 
           // CRITICAL: ignoreDuplicates: true ensures existing accounts NEVER overwrite z_pin or trial metadata
-          await supabase.from('profiles').upsert(
+          const { error: profInsertErr } = await supabase.from('profiles').upsert(
             {
               id: activeUser.id,
               full_name: cleanEmail.split('@')[0],
@@ -194,6 +228,18 @@ const Auth = () => {
             },
             { onConflict: 'id', ignoreDuplicates: true }
           );
+          if (profInsertErr) {
+            await supabase.from('profiles').upsert(
+              {
+                id: activeUser.id,
+                full_name: cleanEmail.split('@')[0],
+                license_type: 'evaluation',
+                license_status: 'active',
+                created_at: nowIso
+              },
+              { onConflict: 'id', ignoreDuplicates: true }
+            );
+          }
         } catch (profErr) {
           console.warn('Account record sync note:', profErr);
         }
@@ -348,15 +394,43 @@ const Auth = () => {
                     />
                   </div>
 
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowLicenseField((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] hover:text-[#1357CE] cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Have a License Activation Key? (Optional)</span>
+                      {showLicenseField ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {showLicenseField && (
+                      <div className="mt-2.5">
+                        <input
+                          type="text"
+                          value={licenseKey}
+                          onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
+                          placeholder="Enter license key from ZenterPrime website (e.g. ZP-PRO-XXXX-XXXX)"
+                          className="w-full px-4 py-2.5 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-xs font-mono uppercase text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>Verified securely against your account email after login.</span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-50 mt-8"
+                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-50 mt-6"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>Verifying Credentials...</span>
+                        <span>{licenseKey.trim() ? 'Verifying Account & License...' : 'Verifying Credentials...'}</span>
                       </>
                     ) : (
                       <span>Get Started &gt;</span>
@@ -396,15 +470,43 @@ const Auth = () => {
                     />
                   </div>
 
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowLicenseField((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] hover:text-[#1357CE] cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Have a License Activation Key? (Optional)</span>
+                      {showLicenseField ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {showLicenseField && (
+                      <div className="mt-2.5">
+                        <input
+                          type="text"
+                          value={licenseKey}
+                          onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
+                          placeholder="Enter license key from ZenterPrime website (e.g. ZP-STD-XXXX-XXXX)"
+                          className="w-full px-4 py-2.5 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-xs font-mono uppercase text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                        />
+                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>Leave blank to start your 14-day free trial automatically.</span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center justify-center cursor-pointer mt-8 disabled:opacity-50"
+                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center justify-center cursor-pointer mt-6 disabled:opacity-50"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>Checking Account...</span>
+                        <span>{licenseKey.trim() ? 'Activating Account & License...' : 'Checking Account...'}</span>
                       </>
                     ) : (
                       <span>Next &gt;</span>

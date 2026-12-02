@@ -2,6 +2,7 @@ const { app, BrowserWindow, shell, ipcMain, Menu, net } = require('electron');
 const path = require('path');
 const url = require('url');
 const { registerDeviceSecurityHandlers } = require('./deviceSecurity.cjs');
+const { registerLicenseHandlers } = require('./licenseService.cjs');
 
 // Optional squirrel handling for windows installers
 try {
@@ -153,6 +154,8 @@ ipcMain.on('window:close', () => {
 
 // Register native Device Security & Z-PIN IPC handlers for desktop builds
 registerDeviceSecurityHandlers(ipcMain, app, net);
+// Register native Account Licensing & Beacon IPC handlers for desktop builds
+registerLicenseHandlers(ipcMain, app, net);
 
 // Quit application when all windows are closed (except macOS)
 app.on('window-all-closed', () => {

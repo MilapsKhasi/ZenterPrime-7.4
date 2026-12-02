@@ -2,8 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Printer, ArrowUpRight, ArrowDownLeft, ArrowUpCircle,
   Boxes, FileCheck, CheckCircle2, XCircle, AlertTriangle,
-  ChevronDown, ChevronRight, Layers, FileText, ReceiptText, Filter
+  ChevronDown, ChevronRight, Layers, FileText, ReceiptText, Filter, Crown, Lock
 } from 'lucide-react';
+import Modal from '../components/Modal';
 import DateFilter from '../components/DateFilter';
 import ExportModal from '../components/ExportModal';
 import PartyLedgerPrintModal from '../components/PartyLedgerPrintModal';
@@ -17,16 +18,19 @@ import {
 } from '../components/ReportsEngineShell';
 import { 
   getActiveCompanyId, formatDate, formatCurrency, 
-  normalizeBill, isTransactionForParty, getEffectiveCompanyInfo 
+  normalizeBill, isTransactionForParty, getEffectiveCompanyInfo, isRejectedRecord, getLinkedPaymentStatus,
+  sortTransactionsNewestFirst, compareTransactionsNewestFirst
 } from '../utils/helpers';
 import { exportToExcel, exportToCSV, triggerPrint } from '../utils/exportHelper';
 import { supabase } from '../lib/supabase';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useLicense } from '../context/LicenseContext';
 import { ActionMenu } from '../components/ActionMenu';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
 
 const Reports: React.FC = () => {
   const { verifyAction } = useSecurityDemo();
+  const { hasEntitlement } = useLicense();
   const [activeTab, setActiveTab] = useState<ReportTabId>('Sales Register');
   const [loading, setLoading] = useState(true);
   const [companyInfo, setCompanyInfo] = useState<any>(null);
@@ -65,16 +69,23 @@ const Reports: React.FC = () => {
   // Export Modal
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isPartyLedgerPrintOpen, setIsPartyLedgerPrintOpen] = useState(false);
+  const [premiumNotice, setPremiumNotice] = useState<{ isOpen: boolean; title: string; edition: string }>({
+    isOpen: false,
+    title: '',
+    edition: ''
+  });
 
   const cid = getActiveCompanyId();
 
   // Load all necessary company records
-  const loadData = async () => {
+  const loadData = async (options?: { silent?: boolean }) => {
     if (!cid) {
-      setLoading(false);
+      if (!options?.silent) setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!options?.silent) {
+      setLoading(true);
+    }
 
     try {
       const [
@@ -85,8 +96,8 @@ const Reports: React.FC = () => {
         { data: custs }
       ] = await Promise.all([
         supabase.from('companies').select('*').eq('id', cid).maybeSingle(),
-        supabase.from('sales_invoices').select('*').eq('company_id', cid).eq('is_deleted', false).order('date', { ascending: false }),
-        supabase.from('purchase_bills').select('*').eq('company_id', cid).eq('is_deleted', false).order('date', { ascending: false }),
+        supabase.from('sales_invoices').select('*').eq('company_id', cid).eq('is_deleted', false).order('created_at', { ascending: false }).order('date', { ascending: false }),
+        supabase.from('purchase_bills').select('*').eq('company_id', cid).eq('is_deleted', false).order('created_at', { ascending: false }).order('date', { ascending: false }),
         supabase.from('vendors').select('*').eq('company_id', cid).eq('is_deleted', false).order('name'),
         supabase.from('customers').select('*').eq('company_id', cid).eq('is_deleted', false).order('name')
       ]);
@@ -101,8 +112,8 @@ const Reports: React.FC = () => {
         });
       }
 
-      setSalesData(sales || []);
-      setPurchaseData(purchases || []);
+      setSalesData(sortTransactionsNewestFirst(sales || []));
+      setPurchaseData(sortTransactionsNewestFirst(purchases || []));
 
       // Unify parties
       const partyMap = new Map<string, any>();
@@ -118,13 +129,15 @@ const Reports: React.FC = () => {
     } catch (err) {
       console.error('Error loading reports data:', err);
     } finally {
-      setLoading(false);
+      if (!options?.silent) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     loadData();
-    const handleRefresh = () => loadData();
+    const handleRefresh = () => loadData({ silent: true });
     window.addEventListener('appSettingsChanged', handleRefresh);
     return () => window.removeEventListener('appSettingsChanged', handleRefresh);
   }, [cid]);
@@ -137,81 +150,51 @@ const Reports: React.FC = () => {
     setSearchQuery('');
   }, [activeTab]);
 
-  // Standalone payment vouchers for cross-bill linkage
+  // Standalone payment vouchers for cross-bill linkage (excluding rejected)
   const allPaymentVouchers = useMemo(() => {
     const rawList = [
       ...(purchaseData || []).map((b: any) => ({ ...normalizeBill(b), source: 'purchase_bills' })),
       ...(salesData || []).map((s: any) => ({ ...normalizeBill(s), source: 'sales_invoices' }))
     ].filter(Boolean);
 
-    return rawList.filter((item: any) => item?.items_raw?.is_payment_voucher === true || item?.items?.is_payment_voucher === true);
+    return rawList.filter((item: any) => !isRejectedRecord(item) && (item?.items_raw?.is_payment_voucher === true || item?.items?.is_payment_voucher === true));
   }, [salesData, purchaseData]);
 
-  // Processed Sales Invoices with real-time pending & paid statuses
+  // Processed Sales Invoices with real-time pending, paid, and rejected statuses
   const processedSales = useMemo(() => {
     return (salesData || [])
       .map((s: any) => {
         const norm = normalizeBill(s);
         if (!norm || norm.items_raw?.is_payment_voucher === true) return null;
 
-        const linkedVouchers = allPaymentVouchers.filter((v: any) => v.items_raw?.linked_bills?.includes(s.id));
-        const linkedPaid = linkedVouchers.reduce((sum: number, v: any) => {
-          const pDetails = v.items_raw?.payment_details || v.payment_details;
-          const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
-          return sum + pArray.reduce((acc: number, p: any) => acc + (Number(p.payment_amount) || 0), 0);
-        }, 0);
-
-        const directDetails = norm.items_raw?.payment_details || norm.payment_details;
-        const directArray = Array.isArray(directDetails) ? directDetails : (directDetails ? [directDetails] : []);
-        const directPaid = directArray.reduce((acc: number, p: any) => acc + (Number(p.payment_amount) || 0), 0);
-
-        const totalPaid = linkedPaid + directPaid;
-        const grandTotal = Number(norm.grand_total || 0);
-        const outstanding = Math.max(0, grandTotal - totalPaid);
-        const isPaid = (outstanding <= 0.01 && grandTotal > 0) || (norm.status === 'Paid' && outstanding <= 0.01);
-        const status = isPaid ? 'Paid' : 'Pending';
+        const doc = { ...norm, type: 'Sale' };
+        const paymentStatus = getLinkedPaymentStatus(doc, allPaymentVouchers);
 
         return {
-          ...norm,
-          type: 'Sale',
-          totalPaid,
-          outstanding,
-          status
+          ...doc,
+          totalPaid: paymentStatus.totalPaid,
+          outstanding: paymentStatus.outstanding,
+          status: paymentStatus.status
         };
       })
       .filter(Boolean);
   }, [salesData, allPaymentVouchers]);
 
-  // Processed Purchase Bills with real-time pending & paid statuses
+  // Processed Purchase Bills with real-time pending, paid, and rejected statuses
   const processedPurchases = useMemo(() => {
     return (purchaseData || [])
       .map((b: any) => {
         const norm = normalizeBill(b);
         if (!norm || norm.items_raw?.is_payment_voucher === true) return null;
 
-        const linkedVouchers = allPaymentVouchers.filter((v: any) => v.items_raw?.linked_bills?.includes(b.id));
-        const linkedPaid = linkedVouchers.reduce((sum: number, v: any) => {
-          const pDetails = v.items_raw?.payment_details || v.payment_details;
-          const pArray = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
-          return sum + pArray.reduce((acc: number, p: any) => acc + (Number(p.payment_amount) || 0), 0);
-        }, 0);
-
-        const directDetails = norm.items_raw?.payment_details || norm.payment_details;
-        const directArray = Array.isArray(directDetails) ? directDetails : (directDetails ? [directDetails] : []);
-        const directPaid = directArray.reduce((acc: number, p: any) => acc + (Number(p.payment_amount) || 0), 0);
-
-        const totalPaid = linkedPaid + directPaid;
-        const grandTotal = Number(norm.grand_total || 0);
-        const outstanding = Math.max(0, grandTotal - totalPaid);
-        const isPaid = (outstanding <= 0.01 && grandTotal > 0) || (norm.status === 'Paid' && outstanding <= 0.01);
-        const status = isPaid ? 'Paid' : 'Pending';
+        const doc = { ...norm, type: 'Purchase' };
+        const paymentStatus = getLinkedPaymentStatus(doc, allPaymentVouchers);
 
         return {
-          ...norm,
-          type: 'Purchase',
-          totalPaid,
-          outstanding,
-          status
+          ...doc,
+          totalPaid: paymentStatus.totalPaid,
+          outstanding: paymentStatus.outstanding,
+          status: paymentStatus.status
         };
       })
       .filter(Boolean);
@@ -244,6 +227,7 @@ const Reports: React.FC = () => {
     let gst = 0;
     let grandTotal = 0;
     filteredSalesRegister.forEach((s: any) => {
+      if (s.status === 'Rejected' || isRejectedRecord(s)) return;
       taxable += Number(s.total_without_gst || 0);
       gst += Number(s.total_gst || 0);
       grandTotal += Number(s.grand_total || 0);
@@ -268,6 +252,7 @@ const Reports: React.FC = () => {
     let gst = 0;
     let grandTotal = 0;
     filteredPurchasesRegister.forEach((b: any) => {
+      if (b.status === 'Rejected' || isRejectedRecord(b)) return;
       taxable += Number(b.total_without_gst || 0);
       gst += Number(b.total_gst || 0);
       grandTotal += Number(b.grand_total || 0);
@@ -348,8 +333,8 @@ const Reports: React.FC = () => {
   const partyBalances = useMemo(() => {
     const balances = new Map<string, { balance: number; isDr: boolean }>();
 
-    const normalizedSales = (salesData || []).map((s: any) => normalizeBill(s)).filter(Boolean);
-    const normalizedPurchases = (purchaseData || []).map((b: any) => normalizeBill(b)).filter(Boolean);
+    const normalizedSales = (salesData || []).map((s: any) => normalizeBill(s)).filter((s: any) => s && !isRejectedRecord(s));
+    const normalizedPurchases = (purchaseData || []).map((b: any) => normalizeBill(b)).filter((b: any) => b && !isRejectedRecord(b));
 
     parties.forEach((party: any) => {
       const pType = (party.party_type || '').toLowerCase();
@@ -442,6 +427,7 @@ const Reports: React.FC = () => {
     const events: LedgerEvent[] = [];
 
     partyTransactions.forEach((t: any) => {
+      if (isRejectedRecord(t)) return;
       const amount = Number(t.grand_total) || 0;
       const docNo = t.invoice_number || t.bill_number || t.challan_number || '-';
       const tDate = t.date || '';
@@ -604,6 +590,7 @@ const Reports: React.FC = () => {
     const rateBreakup: Record<number, { rate: number; outTaxable: number; outTax: number; inTaxable: number; inTax: number }> = {};
 
     processedSales.forEach((s: any) => {
+      if (s.status === 'Rejected' || isRejectedRecord(s)) return;
       if (!matchesDateRange(s.date)) return;
       const taxable = Number(s.total_without_gst) || 0;
       const gst = Number(s.total_gst) || 0;
@@ -632,6 +619,7 @@ const Reports: React.FC = () => {
     });
 
     processedPurchases.forEach((b: any) => {
+      if (b.status === 'Rejected' || isRejectedRecord(b)) return;
       if (!matchesDateRange(b.date)) return;
       const taxable = Number(b.total_without_gst) || 0;
       const gst = Number(b.total_gst) || 0;
@@ -719,12 +707,14 @@ const Reports: React.FC = () => {
     const groupsMap = new Map<string, HsnGroup>();
 
     const candidateSales = (processedSales || []).filter((s: any) => {
+      if (s.status === 'Rejected' || isRejectedRecord(s)) return false;
       if (!matchesDateRange(s.date)) return false;
       if (hsnTypeFilter === 'purchases') return false;
       return true;
     });
 
     const candidatePurchases = (processedPurchases || []).filter((p: any) => {
+      if (p.status === 'Rejected' || isRejectedRecord(p)) return false;
       if (!matchesDateRange(p.date)) return false;
       if (hsnTypeFilter === 'sales') return false;
       return true;
@@ -869,7 +859,7 @@ const Reports: React.FC = () => {
       taxableAmount: number;
       gstAmount: number;
       totalAmount: number;
-      status: 'Issued' | 'Cancelled' | 'Failed';
+      status: 'Issued' | 'Cancelled' | 'Failed' | 'Rejected';
       reason?: string;
     }
 
@@ -879,9 +869,10 @@ const Reports: React.FC = () => {
         if (!norm || norm.items_raw?.is_payment_voucher === true) return null;
         if (!matchesDateRange(norm.date)) return null;
 
+        const isRejected = isRejectedRecord(norm);
         const isCancelled = norm.status === 'Cancelled' || norm.status === 'Canceled' || norm.is_cancelled === true || norm.items_raw?.is_cancelled === true;
         const isFailed = norm.status === 'Failed' || norm.is_failed === true || norm.items_raw?.is_failed === true || norm.items_raw?.failed === true;
-        const status: 'Issued' | 'Cancelled' | 'Failed' = isCancelled ? 'Cancelled' : isFailed ? 'Failed' : 'Issued';
+        const status: 'Issued' | 'Cancelled' | 'Failed' | 'Rejected' = isRejected ? 'Rejected' : isCancelled ? 'Cancelled' : isFailed ? 'Failed' : 'Issued';
 
         return {
           id: norm.id || s.id,
@@ -904,9 +895,10 @@ const Reports: React.FC = () => {
         if (!norm || norm.items_raw?.is_payment_voucher === true) return null;
         if (!matchesDateRange(norm.date)) return null;
 
+        const isRejected = isRejectedRecord(norm);
         const isCancelled = norm.status === 'Cancelled' || norm.status === 'Canceled' || norm.is_cancelled === true || norm.items_raw?.is_cancelled === true;
         const isFailed = norm.status === 'Failed' || norm.is_failed === true || norm.items_raw?.is_failed === true || norm.items_raw?.failed === true;
-        const status: 'Issued' | 'Cancelled' | 'Failed' = isCancelled ? 'Cancelled' : isFailed ? 'Failed' : 'Issued';
+        const status: 'Issued' | 'Cancelled' | 'Failed' | 'Rejected' = isRejected ? 'Rejected' : isCancelled ? 'Cancelled' : isFailed ? 'Failed' : 'Issued';
 
         return {
           id: norm.id || p.id,
@@ -926,20 +918,20 @@ const Reports: React.FC = () => {
     // Summary calculation for Sales
     const salesTotalCount = allSalesDocs.length;
     const salesCancelledCount = allSalesDocs.filter(d => d.status === 'Cancelled').length;
-    const salesFailedCount = allSalesDocs.filter(d => d.status === 'Failed').length;
-    const salesValidCount = salesTotalCount - (salesCancelledCount + salesFailedCount);
-    const salesTotalAmount = allSalesDocs.reduce((sum, d) => sum + d.totalAmount, 0);
-    const salesValidAmount = allSalesDocs.filter(d => d.status === 'Issued').reduce((sum, d) => sum + d.totalAmount, 0);
+    const salesFailedCount = allSalesDocs.filter(d => d.status === 'Failed' || d.status === 'Rejected').length;
+    const salesValidCount = allSalesDocs.filter(d => d.status === 'Issued').length;
+    const salesTotalAmount = allSalesDocs.filter(d => d.status === 'Issued').reduce((sum, d) => sum + d.totalAmount, 0);
+    const salesValidAmount = salesTotalAmount;
     const salesFromNo = allSalesDocs.length > 0 ? allSalesDocs[allSalesDocs.length - 1].docNumber : '-';
     const salesToNo = allSalesDocs.length > 0 ? allSalesDocs[0].docNumber : '-';
 
     // Summary calculation for Purchases
     const purchasesTotalCount = allPurchaseDocs.length;
     const purchasesCancelledCount = allPurchaseDocs.filter(d => d.status === 'Cancelled').length;
-    const purchasesFailedCount = allPurchaseDocs.filter(d => d.status === 'Failed').length;
-    const purchasesValidCount = purchasesTotalCount - (purchasesCancelledCount + purchasesFailedCount);
-    const purchasesTotalAmount = allPurchaseDocs.reduce((sum, d) => sum + d.totalAmount, 0);
-    const purchasesValidAmount = allPurchaseDocs.filter(d => d.status === 'Issued').reduce((sum, d) => sum + d.totalAmount, 0);
+    const purchasesFailedCount = allPurchaseDocs.filter(d => d.status === 'Failed' || d.status === 'Rejected').length;
+    const purchasesValidCount = allPurchaseDocs.filter(d => d.status === 'Issued').length;
+    const purchasesTotalAmount = allPurchaseDocs.filter(d => d.status === 'Issued').reduce((sum, d) => sum + d.totalAmount, 0);
+    const purchasesValidAmount = purchasesTotalAmount;
     const purchasesFromNo = allPurchaseDocs.length > 0 ? allPurchaseDocs[allPurchaseDocs.length - 1].docNumber : '-';
     const purchasesToNo = allPurchaseDocs.length > 0 ? allPurchaseDocs[0].docNumber : '-';
 
@@ -980,11 +972,7 @@ const Reports: React.FC = () => {
     };
 
     // Unified detailed list for the itemized register
-    let allDocs = [...allSalesDocs, ...allPurchaseDocs].sort((a, b) => {
-      const timeA = a.date ? new Date(a.date).getTime() : 0;
-      const timeB = b.date ? new Date(b.date).getTime() : 0;
-      return timeB - timeA;
-    });
+    let allDocs = [...allSalesDocs, ...allPurchaseDocs].sort(compareTransactionsNewestFirst);
 
     if (docNatureFilter === 'sales') {
       allDocs = allDocs.filter(d => d.nature === 'Sales Invoice');
@@ -1159,6 +1147,8 @@ const Reports: React.FC = () => {
   ]);
 
   const handleExport = async (type: 'excel' | 'csv' | 'pdf') => {
+    if (activeTab === 'GSTR Summary' && !hasEntitlement('gstrReports')) return;
+    if (activeTab === 'HSN Summary' && !hasEntitlement('hsnSummary')) return;
     if (!currentExportData.length || !companyInfo) return;
 
     const headers = Object.keys(currentExportData[0]);
@@ -1218,6 +1208,14 @@ const Reports: React.FC = () => {
       <ReportsEngineShell
         activeTab={activeTab}
         onTabChange={(tab) => {
+          if (tab === 'GSTR Summary' && !hasEntitlement('gstrReports')) {
+            setPremiumNotice({ isOpen: true, title: 'GSTR Summary', edition: 'Professional Edition' });
+            return;
+          }
+          if (tab === 'HSN Summary' && !hasEntitlement('hsnSummary')) {
+            setPremiumNotice({ isOpen: true, title: 'HSN Summary', edition: 'Professional Edition' });
+            return;
+          }
           setActiveTab(tab);
           setSelectedParty(null);
         }}
@@ -1248,8 +1246,8 @@ const Reports: React.FC = () => {
               items={[
                 {
                   label: 'Total Invoices',
-                  value: String(filteredSalesRegister.length),
-                  subtitle: 'Sales recorded in period'
+                  value: String(filteredSalesRegister.filter((s: any) => s.status !== 'Rejected').length),
+                  subtitle: 'Valid sales in period'
                 },
                 {
                   label: 'Taxable Turnover',
@@ -1289,33 +1287,42 @@ const Reports: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
-                {filteredSalesRegister.map((inv: any, idx: number) => (
-                  <tr key={inv.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                    <td className="py-3 px-4 text-center text-slate-400 font-mono">{idx + 1}</td>
-                    <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">{formatDate(inv.date)}</td>
-                    <td className="py-3 px-4 font-mono font-semibold">{inv.invoice_number || inv.bill_number}</td>
-                    <td className="py-3 px-4 font-semibold uppercase">{inv.customer_name || inv.vendor_name}</td>
-                    <td className="py-3 px-4 text-right font-mono">{formatCurrency(inv.total_without_gst)}</td>
-                    <td className="py-3 px-4 text-right font-mono">{formatCurrency(inv.total_gst)}</td>
-                    <td className="py-3 px-4 text-right font-mono font-bold">{formatCurrency(inv.grand_total)}</td>
-                    <td className="py-3 px-4 text-center">
-                      <span className={`text-[11px] font-semibold ${
-                        inv.status === 'Paid' 
-                          ? 'text-emerald-600 dark:text-emerald-400' 
-                          : 'text-amber-600 dark:text-amber-400'
-                      }`}>
-                        {inv.status || 'Pending'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {filteredSalesRegister.map((inv: any, idx: number) => {
+                  const isRejected = inv.status === 'Rejected' || isRejectedRecord(inv);
+                  return (
+                    <tr key={inv.id || idx} className={`transition-colors ${
+                      isRejected
+                        ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}>
+                      <td className="py-3 px-4 text-center text-slate-400 font-mono">{idx + 1}</td>
+                      <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">{formatDate(inv.date)}</td>
+                      <td className="py-3 px-4 font-mono font-semibold">{inv.invoice_number || inv.bill_number}</td>
+                      <td className="py-3 px-4 font-semibold uppercase">{inv.customer_name || inv.vendor_name}</td>
+                      <td className="py-3 px-4 text-right font-mono">{formatCurrency(inv.total_without_gst)}</td>
+                      <td className="py-3 px-4 text-right font-mono">{formatCurrency(inv.total_gst)}</td>
+                      <td className="py-3 px-4 text-right font-mono font-bold">{formatCurrency(inv.grand_total)}</td>
+                      <td className="py-3 px-4 text-center">
+                        <span className={`text-[11px] font-semibold ${
+                          isRejected
+                            ? 'text-rose-600 dark:text-rose-400 font-bold'
+                            : inv.status === 'Paid' 
+                              ? 'text-emerald-600 dark:text-emerald-400' 
+                              : 'text-amber-600 dark:text-amber-400'
+                        }`}>
+                          {isRejected ? 'Rejected' : (inv.status || 'Pending')}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </ReportTable>
 
             <ReportTotalsBar>
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
                 <div className="text-slate-500 dark:text-slate-400">
-                  Total <span className="font-semibold text-slate-700 dark:text-slate-200">{filteredSalesRegister.length}</span> invoices in period
+                  Total <span className="font-semibold text-slate-700 dark:text-slate-200">{filteredSalesRegister.filter((s: any) => s.status !== 'Rejected').length}</span> valid invoices in period
                 </div>
                 <div className="flex flex-wrap items-center gap-6">
                   <div>
@@ -1353,8 +1360,8 @@ const Reports: React.FC = () => {
               items={[
                 {
                   label: 'Total Bills',
-                  value: String(filteredPurchasesRegister.length),
-                  subtitle: 'Purchase bills in period'
+                  value: String(filteredPurchasesRegister.filter((b: any) => b.status !== 'Rejected').length),
+                  subtitle: 'Valid purchase bills in period'
                 },
                 {
                   label: 'Taxable Inward',
@@ -1394,33 +1401,42 @@ const Reports: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
-                {filteredPurchasesRegister.map((b: any, idx: number) => (
-                  <tr key={b.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                    <td className="py-3 px-4 text-center text-slate-400 font-mono">{idx + 1}</td>
-                    <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">{formatDate(b.date)}</td>
-                    <td className="py-3 px-4 font-mono font-semibold">{b.bill_number || b.invoice_number}</td>
-                    <td className="py-3 px-4 font-semibold uppercase">{b.vendor_name || b.customer_name}</td>
-                    <td className="py-3 px-4 text-right font-mono">{formatCurrency(b.total_without_gst)}</td>
-                    <td className="py-3 px-4 text-right font-mono">{formatCurrency(b.total_gst)}</td>
-                    <td className="py-3 px-4 text-right font-mono font-bold">{formatCurrency(b.grand_total)}</td>
-                    <td className="py-3 px-4 text-center">
-                      <span className={`text-[11px] font-semibold ${
-                        b.status === 'Paid' 
-                          ? 'text-emerald-600 dark:text-emerald-400' 
-                          : 'text-amber-600 dark:text-amber-400'
-                      }`}>
-                        {b.status || 'Pending'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {filteredPurchasesRegister.map((b: any, idx: number) => {
+                  const isRejected = b.status === 'Rejected' || isRejectedRecord(b);
+                  return (
+                    <tr key={b.id || idx} className={`transition-colors ${
+                      isRejected
+                        ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                    }`}>
+                      <td className="py-3 px-4 text-center text-slate-400 font-mono">{idx + 1}</td>
+                      <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">{formatDate(b.date)}</td>
+                      <td className="py-3 px-4 font-mono font-semibold">{b.bill_number || b.invoice_number}</td>
+                      <td className="py-3 px-4 font-semibold uppercase">{b.vendor_name || b.customer_name}</td>
+                      <td className="py-3 px-4 text-right font-mono">{formatCurrency(b.total_without_gst)}</td>
+                      <td className="py-3 px-4 text-right font-mono">{formatCurrency(b.total_gst)}</td>
+                      <td className="py-3 px-4 text-right font-mono font-bold">{formatCurrency(b.grand_total)}</td>
+                      <td className="py-3 px-4 text-center">
+                        <span className={`text-[11px] font-semibold ${
+                          isRejected
+                            ? 'text-rose-600 dark:text-rose-400 font-bold'
+                            : b.status === 'Paid' 
+                              ? 'text-emerald-600 dark:text-emerald-400' 
+                              : 'text-amber-600 dark:text-amber-400'
+                        }`}>
+                          {isRejected ? 'Rejected' : (b.status || 'Pending')}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </ReportTable>
 
             <ReportTotalsBar>
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
                 <div className="text-slate-500 dark:text-slate-400">
-                  Total <span className="font-semibold text-slate-700 dark:text-slate-200">{filteredPurchasesRegister.length}</span> purchase bills
+                  Total <span className="font-semibold text-slate-700 dark:text-slate-200">{filteredPurchasesRegister.filter((b: any) => b.status !== 'Rejected').length}</span> valid purchase bills
                 </div>
                 <div className="flex flex-wrap items-center gap-6">
                   <div>
@@ -2476,7 +2492,11 @@ const Reports: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
                       {documentsIssuedData.allDocs.map((doc, idx) => (
-                        <tr key={doc.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                        <tr key={doc.id || idx} className={`transition-colors ${
+                          doc.status === 'Rejected'
+                            ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                        }`}>
                           <td className="py-2.5 px-3 text-center text-slate-400 font-mono">{idx + 1}</td>
                           <td className="py-2.5 px-3 font-mono text-slate-500">{formatDate(doc.date)}</td>
                           <td className="py-2.5 px-3 font-mono font-semibold">{doc.docNumber}</td>
@@ -2541,9 +2561,50 @@ const Reports: React.FC = () => {
           initialAmount={settlePayment.amount}
           onSuccess={() => {
             setSettlePayment(null);
-            loadData();
+            loadData({ silent: true });
           }}
         />
+      )}
+      {premiumNotice.isOpen && (
+        <Modal
+          isOpen={true}
+          onClose={() => setPremiumNotice({ isOpen: false, title: '', edition: '' })}
+          title="Premium Feature"
+          maxWidth="max-w-md"
+        >
+          <div className="p-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+              <Crown className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {premiumNotice.title} 👑
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                This feature is available in{' '}
+                <span className="font-bold text-amber-600 dark:text-amber-400">{premiumNotice.edition}</span>.
+              </p>
+            </div>
+            <div className="bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-lg border border-slate-100 dark:border-slate-800 text-left text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
+              <div className="flex items-center space-x-2 font-semibold text-slate-900 dark:text-white">
+                <Lock className="w-3.5 h-3.5 text-amber-500" />
+                <span>Upgrade Workspace Edition</span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Unlock GSTR compliance reports, HSN-wise summaries, stock grouping, godowns, and purchase orders seamlessly.
+              </p>
+            </div>
+            <div className="flex justify-end space-x-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPremiumNotice({ isOpen: false, title: '', edition: '' })}
+                className="px-4 py-2 bg-primary text-white rounded-lg text-xs font-medium hover:bg-primary-dark transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </>
   );

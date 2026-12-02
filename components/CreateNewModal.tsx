@@ -13,6 +13,8 @@ import PartyForm from './PartyForm';
 import StockForm from './StockForm';
 import DeliveryChallanForm from './DeliveryChallanForm';
 import { useLicense } from '../context/LicenseContext';
+import { getActiveCompanyId } from '../utils/helpers';
+import { saveStockItemRecord } from '../utils/itemAlias';
 
 interface CreateNewModalProps {
   isOpen: boolean;
@@ -22,7 +24,7 @@ interface CreateNewModalProps {
 
 export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose, initialView }) => {
   const navigate = useNavigate();
-  const { isReadOnly } = useLicense();
+  const { isReadOnly, hasEntitlement } = useLicense();
 
   // Active sub-form or premium modal
   const [activeView, setActiveView] = useState<
@@ -84,14 +86,29 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
         setActiveView('delivery_challan');
         break;
       case 'purchase_order':
+        if (!hasEntitlement('purchaseOrders')) {
+          setPremiumNotice({ title: 'Purchase Orders', edition: 'Professional Edition' });
+          setActiveView('premium_notice');
+          return;
+        }
         onClose();
         navigate('/purchase-orders', { state: { createNew: true, t: Date.now() } });
         break;
       case 'stock_group':
+        if (!hasEntitlement('stockGroups')) {
+          setPremiumNotice({ title: 'Stock Groups', edition: 'Professional Edition' });
+          setActiveView('premium_notice');
+          return;
+        }
         onClose();
         navigate('/stock-groups', { state: { createNew: true, t: Date.now() } });
         break;
       case 'stock_godown':
+        if (!hasEntitlement('godowns')) {
+          setPremiumNotice({ title: 'Godowns', edition: 'Professional Edition' });
+          setActiveView('premium_notice');
+          return;
+        }
         onClose();
         navigate('/godowns', { state: { createNew: true, t: Date.now() } });
         break;
@@ -395,7 +412,7 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
 
       {/* 2. Sub-Modals for creation */}
       {activeView === 'sales_invoice' && (
-        <Modal isOpen={true} onClose={resetAll} title="New Sales Invoice" maxWidth="max-w-5xl">
+        <Modal isOpen={true} onClose={resetAll} title="New Sales Invoice" maxWidth="max-w-7xl">
           <SalesInvoiceForm
             onSubmit={(inv, shouldPrint, isSaveAndNew) => {
               if (!isSaveAndNew) resetAll();
@@ -407,7 +424,7 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
       )}
 
       {activeView === 'purchase_bill' && (
-        <Modal isOpen={true} onClose={resetAll} title="New Purchase Bill" maxWidth="max-w-5xl">
+        <Modal isOpen={true} onClose={resetAll} title="New Purchase Bill" maxWidth="max-w-7xl">
           <BillForm
             onSubmit={(bill, isSaveAndNew) => {
               if (!isSaveAndNew) resetAll();
@@ -451,7 +468,13 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
       {activeView === 'stock_item' && (
         <Modal isOpen={true} onClose={resetAll} title="Add New Stock Item" maxWidth="max-w-5xl">
           <StockForm
-            onSubmit={(item, isSaveAndNew) => {
+            onSubmit={async (item, isSaveAndNew) => {
+              const cid = getActiveCompanyId();
+              if (cid) {
+                const res = await saveStockItemRecord({ companyId: cid, itemData: item });
+                if (res.error) throw res.error;
+              }
+              window.dispatchEvent(new Event('stockUpdated'));
               window.dispatchEvent(new Event('appSettingsChanged'));
               if (!isSaveAndNew) resetAll();
             }}
@@ -461,7 +484,7 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
       )}
 
       {activeView === 'delivery_challan' && (
-        <Modal isOpen={true} onClose={resetAll} title="Create Delivery Challan" maxWidth="max-w-5xl">
+        <Modal isOpen={true} onClose={resetAll} title="Create Delivery Challan" maxWidth="max-w-7xl">
           <DeliveryChallanForm
             onSubmit={handleFormSuccess}
             onCancel={() => setActiveView('list')}

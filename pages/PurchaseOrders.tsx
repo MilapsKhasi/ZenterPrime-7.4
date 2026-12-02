@@ -1,38 +1,126 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
-import { Search, Plus, Edit, Trash2, ShoppingCart, Loader2, Lock } from 'lucide-react';
-import { formatDate, formatCurrency, getActiveCompanyId } from '../utils/helpers';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Search, Plus, Edit, XCircle, ShoppingCart, Loader2, Lock, ReceiptText, CheckCircle2 } from 'lucide-react';
+import { formatDate, formatCurrency, getActiveCompanyId, isRejectedRecord, sortTransactionsNewestFirst } from '../utils/helpers';
+import { getRejectedOrdersCache, rejectPurchaseOrder, restoreRejectedPurchaseOrder, moveRejectedToRecycleBin } from '../utils/rejectionHelper';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
 import DateFilter, { DateFilterHandle } from '../components/DateFilter';
 import PageHeader from '../components/PageHeader';
 import EmptyState from '../components/EmptyState';
 import SectionIcon from '../components/SectionIcon';
+import PurchaseOrderForm, { getCachedPurchaseOrderItems } from '../components/PurchaseOrderForm';
+import BillForm from '../components/BillForm';
 import { supabase } from '../lib/supabase';
 import { ActionMenu } from '../components/ActionMenu';
+import { RejectedEntryDetailsModal, RejectedEntryHistoryModal, buildRejectedActionMenuItems } from '../components/RejectedEntryModals';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
+import { useRowAnimations } from '../hooks/useRowAnimations';
+import { TableAnimationOverlay } from '../components/TableAnimationOverlay';
 
-const createEmptyOrderForm = () => ({
-  order_number: `PO-${Math.floor(1000 + Math.random() * 9000)}`,
-  date: new Date().toISOString().split('T')[0],
-  supplier_name: '',
-  items_description: '',
-  amount: 0,
-  notes: ''
-});
+const BILLED_POS_STORAGE_PREFIX = 'zenter_billed_purchase_orders_';
+
+interface BilledOrderRecord {
+  billId?: string | null;
+  billNumber?: string | null;
+  billedAt?: string;
+}
+
+function getBilledOrdersCache(cid: string): {
+  byId: Record<string, BilledOrderRecord>;
+  byOrderNumber: Record<string, BilledOrderRecord>;
+} {
+  if (!cid || typeof window === 'undefined') return { byId: {}, byOrderNumber: {} };
+  try {
+    const raw = localStorage.getItem(`${BILLED_POS_STORAGE_PREFIX}${cid}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      byId: parsed?.byId || {},
+      byOrderNumber: parsed?.byOrderNumber || {}
+    };
+  } catch {
+    return { byId: {}, byOrderNumber: {} };
+  }
+}
+
+function saveBilledOrderCache(
+  cid: string,
+  orderId: string | null | undefined,
+  orderNumber: string | null | undefined,
+  billId?: string | null,
+  billNumber?: string | null
+) {
+  if (!cid || typeof window === 'undefined') return;
+  try {
+    const cache = getBilledOrdersCache(cid);
+    const entry: BilledOrderRecord = {
+      billId: billId || null,
+      billNumber: billNumber || null,
+      billedAt: new Date().toISOString()
+    };
+    if (orderId) {
+      cache.byId[String(orderId)] = entry;
+    }
+    const cleanRef = String(orderNumber || '').trim().toUpperCase();
+    if (cleanRef) {
+      cache.byOrderNumber[cleanRef] = entry;
+    }
+    localStorage.setItem(`${BILLED_POS_STORAGE_PREFIX}${cid}`, JSON.stringify(cache));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function parseBillItemsMetadata(rawItems: any): { purchase_order_id?: string | null; po_number?: string } {
+  if (!rawItems) return {};
+  if (typeof rawItems === 'string') {
+    try {
+      const parsed = JSON.parse(rawItems);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof rawItems === 'object' && !Array.isArray(rawItems) ? rawItems : {};
+}
+
+function isMissingColumnError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || error.details || '').toLowerCase();
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('schema cache') ||
+    msg.includes('could not find the') ||
+    (msg.includes('column') && msg.includes('does not exist'))
+  );
+}
+
+function extractMissingColumnName(error: any): string | null {
+  const msg = String(error?.message || error?.details || '');
+  const pgrstMatch = msg.match(/['"]([a-zA-Z0-9_]+)['"]\s+column/i);
+  if (pgrstMatch?.[1]) return pgrstMatch[1];
+  const pgMatch = msg.match(/column\s+["']?([a-zA-Z0-9_]+)["']?\s+of\s+relation/i);
+  if (pgMatch?.[1]) return pgMatch[1];
+  return null;
+}
 
 export const PurchaseOrders = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { isReadOnly } = useLicense();
   const { verifyAction } = useSecurityDemo();
   const [orders, setOrders] = useState<any[]>([]);
-  const [vendors, setVendors] = useState<any[]>([]);
+  const [billedMapById, setBilledMapById] = useState<Record<string, BilledOrderRecord>>({});
+  const [billedMapByRef, setBilledMapByRef] = useState<Record<string, BilledOrderRecord>>({});
+  const [rejectedCache, setRejectedCache] = useState<{ byId: Record<string, any>; byOrderNumber: Record<string, any> }>({ byId: {}, byOrderNumber: {} });
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [isSaveAndNew, setIsSaveAndNew] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
+  const [convertingOrder, setConvertingOrder] = useState<any | null>(null);
+  const [billDraftData, setBillDraftData] = useState<any | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [dateRange, setDateRange] = useState<{ startDate: string | null; endDate: string | null }>({
     startDate: null,
@@ -43,19 +131,50 @@ export const PurchaseOrders = () => {
     isOpen: false,
     order: null
   });
-
-  const [formData, setFormData] = useState(createEmptyOrderForm);
+  const [restoreDialog, setRestoreDialog] = useState<{ isOpen: boolean; order: any | null }>({
+    isOpen: false,
+    order: null
+  });
+  const [recycleDialog, setRecycleDialog] = useState<{ isOpen: boolean; order: any | null }>({
+    isOpen: false,
+    order: null
+  });
+  const [detailsModalOrder, setDetailsModalOrder] = useState<any | null>(null);
+  const [historyModalOrder, setHistoryModalOrder] = useState<any | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dateFilterRef = useRef<DateFilterHandle>(null);
+  const modalBusyRef = useRef(false);
+  modalBusyRef.current = isModalOpen || Boolean(convertingOrder && billDraftData);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadDataRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
+  const rowAnim = useRowAnimations<any>({
+    setItems: setOrders,
+    onSilentSync: () => loadDataRef.current({ silent: true }),
+  });
+
+  const hydrateOrders = (rawOrders: any[], cid: string) => {
+    return (rawOrders || []).map((o: any) => {
+      if (Array.isArray(o.items) && o.items.length > 0) return o;
+      const cached = getCachedPurchaseOrderItems(cid, o.id, o.order_number);
+      return cached ? { ...o, items: cached } : o;
+    });
+  };
+
+  const loadData = async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setLoading(true);
+    }
     const cid = getActiveCompanyId();
     if (!cid) {
-      setLoading(false);
+      if (!options?.silent) setLoading(false);
       return;
     }
+
+    const cache = getBilledOrdersCache(cid);
+    const rejCache = getRejectedOrdersCache(cid);
+    const nextById: Record<string, BilledOrderRecord> = { ...cache.byId };
+    const nextByRef: Record<string, BilledOrderRecord> = { ...cache.byOrderNumber };
 
     try {
       let query = supabase
@@ -68,297 +187,482 @@ export const PurchaseOrders = () => {
         query = query.gte('date', dateRange.startDate).lte('date', dateRange.endDate);
       }
 
-      const { data, error } = await query.order('date', { ascending: false });
-      if (error) {
-        const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]')
-          .filter((o: any) => !o.is_deleted);
-        setOrders(local);
-      } else {
-        setOrders(data || []);
+      const [ordersRes, billsRes] = await Promise.all([
+        query.order('created_at', { ascending: false }).order('date', { ascending: false }),
+        supabase
+          .from('purchase_bills')
+          .select('id, bill_number, status, items')
+          .eq('company_id', cid)
+          .eq('is_deleted', false)
+      ]);
+
+      (billsRes?.data || []).forEach((bill: any) => {
+        if (isRejectedRecord(bill)) return;
+        const meta = parseBillItemsMetadata(bill.items);
+        if (meta.purchase_order_id) {
+          nextById[String(meta.purchase_order_id)] = {
+            billId: bill.id,
+            billNumber: bill.bill_number || null
+          };
+        }
+        const poRef = String(meta.po_number || '').trim().toUpperCase();
+        if (poRef) {
+          nextByRef[poRef] = {
+            billId: bill.id,
+            billNumber: bill.bill_number || null
+          };
+        }
+      });
+
+      if (options?.silent && rowAnim.queueSilentSyncIfAnimating()) {
+        return;
       }
 
-      const { data: vendorData } = await supabase
-        .from('vendors')
-        .select('id, name')
-        .eq('company_id', cid)
-        .eq('is_deleted', false)
-        .order('name');
-      if (vendorData) setVendors(vendorData);
+      setRejectedCache(rejCache);
+      setBilledMapById(nextById);
+      setBilledMapByRef(nextByRef);
+
+      if (ordersRes.error) {
+        const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]')
+          .filter((o: any) => !o.is_deleted);
+        setOrders(sortTransactionsNewestFirst(hydrateOrders(local, cid)));
+      } else {
+        setOrders(sortTransactionsNewestFirst(hydrateOrders(ordersRes.data || [], cid)));
+      }
     } catch (err: any) {
       console.warn('Error loading purchase orders:', err);
+      if (options?.silent && rowAnim.queueSilentSyncIfAnimating()) {
+        return;
+      }
+      setRejectedCache(rejCache);
+      setBilledMapById(nextById);
+      setBilledMapByRef(nextByRef);
       const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]')
         .filter((o: any) => !o.is_deleted);
-      setOrders(local);
+      setOrders(sortTransactionsNewestFirst(hydrateOrders(local, cid)));
     } finally {
-      setLoading(false);
+      if (!options?.silent) {
+        setLoading(false);
+      }
     }
   };
+  loadDataRef.current = loadData;
 
   useEffect(() => {
     loadData();
-    const handleRefresh = () => loadData();
+    const handleRefresh = () => {
+      if (modalBusyRef.current || rowAnim.queueSilentSyncIfAnimating()) return;
+      loadData({ silent: true });
+    };
     window.addEventListener('appSettingsChanged', handleRefresh);
     return () => window.removeEventListener('appSettingsChanged', handleRefresh);
   }, [dateRange]);
+
+  const isOrderRejected = (o: any): boolean => {
+    if (!o) return false;
+    if (isRejectedRecord(o)) return true;
+    if (o.id && rejectedCache.byId[String(o.id)]) return true;
+    const cleanRef = String(o.order_number || '').trim().toUpperCase();
+    if (cleanRef && rejectedCache.byOrderNumber[cleanRef]) return true;
+    return false;
+  };
+
+  const getBilledInfo = (o: any): BilledOrderRecord | null => {
+    if (!o || isOrderRejected(o)) return null;
+    if (String(o.status || '').toLowerCase() === 'billed' || o.converted_bill_id || o.converted_bill_number) {
+      return {
+        billId: o.converted_bill_id || null,
+        billNumber: o.converted_bill_number || null
+      };
+    }
+    if (o.id && billedMapById[String(o.id)]) {
+      return billedMapById[String(o.id)];
+    }
+    const cleanRef = String(o.order_number || '').trim().toUpperCase();
+    if (cleanRef && billedMapByRef[cleanRef]) {
+      return billedMapByRef[cleanRef];
+    }
+    return null;
+  };
 
   const openCreateModal = () => {
     if (isReadOnly) return;
     verifyAction('Create Purchase Order', () => {
       setEditingOrder(null);
-      setFormData(createEmptyOrderForm());
       setIsModalOpen(true);
     });
+  };
+
+  const buildBillInitialDataFromOrder = (o: any) => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const sourceItems =
+      Array.isArray(o.items) && o.items.length > 0
+        ? o.items
+        : [
+            {
+              id: `${Date.now()}_0`,
+              item_id: null,
+              itemId: null,
+              stock_item_id: null,
+              itemName: o.items_description || '',
+              alias: '',
+              hsnCode: '',
+              qty: 1,
+              rate: Number(o.amount || 0),
+              discount: 0,
+              discount_type: 'Percentage',
+              tax_rate: 0
+            }
+          ];
+
+    const mappedLineItems = sourceItems.map((it: any, index: number) => ({
+      id: it.id || `${Date.now()}_${index}`,
+      item_id: it.item_id || it.itemId || it.stock_item_id || null,
+      itemId: it.itemId || it.item_id || it.stock_item_id || null,
+      stock_item_id: it.stock_item_id || it.item_id || it.itemId || null,
+      itemName: it.itemName || it.item_name || it.particulars || it.name || '',
+      particulars: it.itemName || it.item_name || it.particulars || it.name || '',
+      alias: it.alias || '',
+      hsnCode: it.hsnCode || it.hsn || '',
+      hsn: it.hsnCode || it.hsn || '',
+      qty: it.qty ?? it.quantity ?? '',
+      rate: it.rate ?? '',
+      discount: it.discount ?? 0,
+      discount_type: it.discount_type || 'Percentage',
+      tax_rate: it.tax_rate ?? it.tax ?? 0
+    }));
+
+    const notesText = (o.notes || '').trim();
+    const itemsDescText = (o.items_description || '').trim();
+    const combinedDescription =
+      notesText && itemsDescText && notesText.toLowerCase() !== itemsDescText.toLowerCase()
+        ? `${itemsDescText}\n${notesText}`
+        : notesText || itemsDescText;
+
+    return {
+      party_id: o.party_id || null,
+      vendor_id: o.party_id || null,
+      vendor_name: (o.supplier_name || '').trim().toUpperCase(),
+      bill_number: '',
+      po_number: (o.order_number || '').trim().toUpperCase(),
+      purchase_order_id: o.id,
+      date: todayStr,
+      description: combinedDescription,
+      items: mappedLineItems
+    };
+  };
+
+  const handleOpenRecordBill = (o: any) => {
+    if (isReadOnly || isOrderRejected(o) || getBilledInfo(o)) return;
+    verifyAction('Record Purchase Bill', () => {
+      setConvertingOrder(o);
+      setBillDraftData(buildBillInitialDataFromOrder(o));
+    });
+  };
+
+  const markOrderAsBilled = async (order: any, savedBill: any) => {
+    const cid = getActiveCompanyId();
+    if (!cid || !order) return;
+
+    const billId = savedBill?.id || null;
+    const billNumber = savedBill?.bill_number || null;
+
+    saveBilledOrderCache(cid, order.id, order.order_number, billId, billNumber);
+
+    const optionalCols = ['converted_bill_id', 'converted_bill_number', 'status', 'updated_at'];
+    const updatePayload: Record<string, any> = {
+      status: 'Billed',
+      converted_bill_id: billId,
+      converted_bill_number: billNumber,
+      updated_at: new Date().toISOString()
+    };
+
+    try {
+      const stripped = new Set<string>();
+      const currentPayload = { ...updatePayload };
+      while (Object.keys(currentPayload).length > 0) {
+        const res = await supabase
+          .from('purchase_orders')
+          .update(currentPayload)
+          .eq('id', order.id)
+          .select();
+
+        if (!res.error) break;
+        if (!isMissingColumnError(res.error)) {
+          throw res.error;
+        }
+
+        const badCol = extractMissingColumnName(res.error);
+        if (badCol && Object.prototype.hasOwnProperty.call(currentPayload, badCol)) {
+          stripped.add(badCol);
+          delete currentPayload[badCol];
+          continue;
+        }
+
+        const nextOptional = optionalCols.find(
+          (col) => Object.prototype.hasOwnProperty.call(currentPayload, col) && !stripped.has(col)
+        );
+        if (nextOptional) {
+          stripped.add(nextOptional);
+          delete currentPayload[nextOptional];
+          continue;
+        }
+        break;
+      }
+    } catch (err) {
+      console.warn('Could not persist billed status to remote purchase_orders:', err);
+    }
+
+    try {
+      const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]');
+      if (Array.isArray(local) && local.length > 0) {
+        const updated = local.map((row: any) =>
+          row.id === order.id
+            ? {
+                ...row,
+                status: 'Billed',
+                converted_bill_id: billId,
+                converted_bill_number: billNumber
+              }
+            : row
+        );
+        localStorage.setItem(`purchase_orders_${cid}`, JSON.stringify(updated));
+      }
+    } catch {
+      // ignore local storage error
+    }
   };
 
   useEffect(() => {
     if (location.state && (location.state as any).createNew) {
       if (!isReadOnly) {
         setEditingOrder(null);
-        setFormData(createEmptyOrderForm());
         setIsModalOpen(true);
       }
+      navigate(location.pathname, { replace: true, state: {} });
     }
   }, [location.state, isReadOnly]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-    if (isReadOnly) return alert('Evaluation license expired. Read-only mode.');
-    const cid = getActiveCompanyId();
-    if (!cid) return alert('No active workspace selected.');
-    if (!formData.supplier_name.trim()) return alert('Supplier name is mandatory.');
-
-    setSaving(true);
-    const payload = {
-      ...formData,
-      order_number: formData.order_number.trim().toUpperCase(),
-      supplier_name: formData.supplier_name.trim().toUpperCase(),
-      company_id: cid,
-      amount: Number(formData.amount || 0),
-      is_deleted: false,
-      updated_at: new Date().toISOString()
-    };
-
-    try {
-      if (editingOrder?.id) {
-        const { error } = await supabase.from('purchase_orders').update(payload).eq('id', editingOrder.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('purchase_orders').insert([payload]);
-        if (error) throw error;
-      }
-    } catch (err: any) {
-      const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]');
-      if (editingOrder?.id) {
-        const updated = local.map((o: any) => (o.id === editingOrder.id ? { ...o, ...payload } : o));
-        localStorage.setItem(`purchase_orders_${cid}`, JSON.stringify(updated));
-      } else {
-        local.push({ id: `po_${Date.now()}`, ...payload });
-        localStorage.setItem(`purchase_orders_${cid}`, JSON.stringify(local));
-      }
-    } finally {
-      setSaving(false);
-      loadData();
-      window.dispatchEvent(new Event('appSettingsChanged'));
-      if (isSaveAndNew) {
-        setEditingOrder(null);
-        setFormData(createEmptyOrderForm());
-      } else {
-        setIsModalOpen(false);
-      }
-    }
-  };
-
-  const confirmDelete = async () => {
+  const confirmReject = async () => {
     if (isReadOnly || !deleteDialog.order) return;
     const item = deleteDialog.order;
-    const cid = getActiveCompanyId();
-
-    try {
-      const { error } = await supabase.from('purchase_orders').update({ is_deleted: true }).eq('id', item.id);
-      if (error) throw error;
-    } catch (e) {
-      const local = JSON.parse(localStorage.getItem(`purchase_orders_${cid}`) || '[]');
-      const updated = local.map((o: any) => (o.id === item.id ? { ...o, is_deleted: true } : o));
-      localStorage.setItem(`purchase_orders_${cid}`, JSON.stringify(updated));
-    }
-    loadData();
     setDeleteDialog({ isOpen: false, order: null });
-    window.dispatchEvent(new Event('appSettingsChanged'));
+    if (isOrderRejected(item)) return;
+
+    verifyAction('Reject Purchase Order', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          await rejectPurchaseOrder(item, getActiveCompanyId());
+          rowAnim.triggerReject(item.id, {
+            status: 'Rejected',
+            items_raw: {
+              ...(item.items_raw || {}),
+              status: 'Rejected',
+            },
+          });
+        });
+      } catch (err) {
+        console.error('Error rejecting purchase order:', err);
+      }
+    });
+  };
+
+  const confirmRestoreRejection = async () => {
+    if (isReadOnly || !restoreDialog.order) return;
+    const item = restoreDialog.order;
+    setRestoreDialog({ isOpen: false, order: null });
+
+    verifyAction('Restore Rejected Purchase Order', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          const cid = getActiveCompanyId();
+          await restoreRejectedPurchaseOrder(item, cid);
+          setRejectedCache(getRejectedOrdersCache(cid));
+          const billedInfo = item.converted_bill_id || item.converted_bill_number;
+          const nextStatus = billedInfo ? 'Billed' : 'Open';
+          const cleanedRaw = { ...(item.items_raw || {}) };
+          delete cleanedRaw.rejection_meta;
+          if (String(cleanedRaw.status || '').toLowerCase() === 'rejected') {
+            cleanedRaw.status = nextStatus;
+          }
+          rowAnim.triggerEdit(item.id, item, {
+            ...item,
+            status: nextStatus,
+            items_raw: cleanedRaw,
+          });
+        });
+      } catch (err) {
+        console.error('Error restoring rejected purchase order:', err);
+      }
+    });
+  };
+
+  const confirmMoveToRecycleBin = async () => {
+    if (isReadOnly || !recycleDialog.order) return;
+    const item = recycleDialog.order;
+    setRecycleDialog({ isOpen: false, order: null });
+
+    verifyAction('Move Purchase Order to Recycle Bin', async () => {
+      try {
+        await rowAnim.withLocalMutation(async () => {
+          await moveRejectedToRecycleBin({
+            table: 'purchase_orders',
+            record: item,
+            explicitCid: getActiveCompanyId()
+          });
+          rowAnim.triggerDelete(item.id, filtered);
+        });
+      } catch (err) {
+        console.error('Error moving purchase order to recycle bin:', err);
+      }
+    });
   };
 
   const filtered = orders.filter((o) => {
     const search = searchQuery.toLowerCase();
+    const itemMatch = Array.isArray(o.items)
+      ? o.items.some(
+          (it: any) =>
+            it.itemName?.toLowerCase().includes(search) ||
+            it.item_name?.toLowerCase().includes(search) ||
+            it.alias?.toLowerCase().includes(search) ||
+            it.hsnCode?.toLowerCase().includes(search)
+        )
+      : false;
     return (
       o.supplier_name?.toLowerCase().includes(search) ||
       o.order_number?.toLowerCase().includes(search) ||
-      o.items_description?.toLowerCase().includes(search)
+      o.items_description?.toLowerCase().includes(search) ||
+      o.notes?.toLowerCase().includes(search) ||
+      itemMatch
     );
   });
 
-  const totalValue = filtered.reduce((sum, o) => sum + Number(o.amount || 0), 0);
+  const activeOrders = filtered.filter((o) => !isOrderRejected(o));
+  const totalValue = activeOrders.reduce((sum, o) => sum + Number(o.amount || 0), 0);
 
   return (
     <div className="space-y-6">
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => {
+          setIsModalOpen(false);
+          setEditingOrder(null);
+        }}
         title={editingOrder ? 'Edit Purchase Order' : 'Create Purchase Order'}
-        maxWidth="max-w-4xl"
+        maxWidth="max-w-7xl"
       >
-        <form onSubmit={handleSubmit} className="p-6 space-y-6 bg-white dark:bg-slate-900">
-          {/* Header Row: Date, Order Number, Supplier Name */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Date
-              </label>
-              <input
-                type="date"
-                required
-                value={formData.date}
-                onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-primary"
-              />
-            </div>
+        <PurchaseOrderForm
+          initialData={editingOrder}
+          onSubmit={(savedOrder, saveAndNew) => {
+            const targetEditing = editingOrder;
+            if (saveAndNew) {
+              setEditingOrder(null);
+            } else {
+              setIsModalOpen(false);
+              setEditingOrder(null);
+            }
+            rowAnim.markMutationSuppress(1500);
+            if (savedOrder) {
+              if (targetEditing?.id) {
+                const prevRow = orders.find((r) => String(r.id) === String(targetEditing.id)) || targetEditing;
+                rowAnim.triggerEdit(savedOrder.id || targetEditing.id, prevRow, { ...prevRow, ...savedOrder });
+              } else {
+                rowAnim.triggerAdd(savedOrder);
+              }
+            }
+          }}
+          onCancel={() => {
+            setIsModalOpen(false);
+            setEditingOrder(null);
+          }}
+        />
+      </Modal>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Order Number
-              </label>
-              <input
-                type="text"
-                required
-                value={formData.order_number}
-                onChange={(e) => setFormData({ ...formData, order_number: e.target.value })}
-                placeholder="e.g. PO-1001"
-                className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-primary uppercase"
-              />
-            </div>
-
-            <div className="space-y-1.5 sm:col-span-2 lg:col-span-1">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Supplier Name
-              </label>
-              <input
-                type="text"
-                required
-                list="po-suppliers-list"
-                value={formData.supplier_name}
-                onChange={(e) => setFormData({ ...formData, supplier_name: e.target.value })}
-                placeholder="Select or enter supplier name"
-                className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-primary uppercase"
-              />
-              <datalist id="po-suppliers-list">
-                {vendors.map((v) => (
-                  <option key={v.id} value={v.name} />
-                ))}
-              </datalist>
-            </div>
-          </div>
-
-          {/* Order Valuation & Terms Section */}
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-            <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-3">
-              Order & Delivery Details
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Order Amount (₹)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  required
-                  value={formData.amount}
-                  onChange={(e) => setFormData({ ...formData, amount: parseFloat(e.target.value) || 0 })}
-                  placeholder="0.00"
-                  className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white outline-none focus:border-primary tabular-nums"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Notes / Delivery Terms
-                </label>
-                <input
-                  type="text"
-                  value={formData.notes}
-                  onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                  placeholder="e.g. Delivery within 7 days, FOB Warehouse"
-                  className="w-full h-10 px-3 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:border-primary"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Bottom Section: Items & Description on Left, Total Order Value on Right */}
-          <div className="flex flex-col lg:flex-row justify-between items-start pt-4 border-t border-slate-200 dark:border-slate-800 gap-8">
-            <div className="w-full lg:w-1/2">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Items & Description
-              </label>
-              <textarea
-                rows={4}
-                value={formData.items_description}
-                onChange={(e) => setFormData({ ...formData, items_description: e.target.value })}
-                placeholder="Enter ordered items, quantities, specifications, or remarks..."
-                className="w-full p-3 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none text-xs resize-none h-32 focus:border-primary"
-              />
-            </div>
-
-            <div className="flex flex-col items-end space-y-3 w-full lg:w-1/2">
-              <div className="flex items-center justify-between w-full max-w-sm text-xs border-t border-slate-200 dark:border-slate-800 pt-3">
-                <span className="text-slate-900 dark:text-slate-100 font-bold text-sm">Total Order Value</span>
-                <span className="font-bold text-xl text-primary tabular-nums">
-                  {formatCurrency(Number(formData.amount || 0))}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Action Buttons Horizontal Bar */}
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-6 border-t border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(false)}
-              disabled={saving}
-              className="h-10 px-4 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              Discard
-            </button>
-
-            <button
-              type="submit"
-              onClick={() => setIsSaveAndNew(false)}
-              disabled={saving}
-              className="h-10 px-5 bg-primary text-white hover:bg-primary-dark text-sm font-medium transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {saving && !isSaveAndNew && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>{editingOrder ? 'Update Order' : 'Save'}</span>
-            </button>
-
-            <button
-              type="submit"
-              onClick={() => setIsSaveAndNew(true)}
-              disabled={saving}
-              className="h-10 px-5 bg-slate-800 dark:bg-slate-700 text-white hover:bg-slate-900 dark:hover:bg-slate-600 text-sm font-medium transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {saving && isSaveAndNew && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>Save & New</span>
-            </button>
-          </div>
-        </form>
+      <Modal
+        isOpen={Boolean(convertingOrder && billDraftData)}
+        onClose={() => {
+          setConvertingOrder(null);
+          setBillDraftData(null);
+        }}
+        title={`Record Purchase Bill — ${convertingOrder?.order_number || ''}`}
+        maxWidth="max-w-7xl"
+      >
+        {convertingOrder && billDraftData && (
+          <BillForm
+            initialData={billDraftData}
+            focusBillNumberField={true}
+            onSubmit={async (savedBill) => {
+              const targetOrder = convertingOrder;
+              setConvertingOrder(null);
+              setBillDraftData(null);
+              rowAnim.markMutationSuppress(1500);
+              await markOrderAsBilled(targetOrder, savedBill);
+              const nextBilled = {
+                billId: savedBill?.id || null,
+                billNumber: savedBill?.bill_number || null,
+              };
+              setBilledMapById((prev) => ({ ...prev, [String(targetOrder.id)]: nextBilled }));
+              const cleanRef = String(targetOrder.order_number || '').trim().toUpperCase();
+              if (cleanRef) {
+                setBilledMapByRef((prev) => ({ ...prev, [cleanRef]: nextBilled }));
+              }
+              rowAnim.triggerEdit(targetOrder.id, targetOrder, {
+                ...targetOrder,
+                status: 'Billed',
+                converted_bill_id: nextBilled.billId,
+                converted_bill_number: nextBilled.billNumber,
+              });
+            }}
+            onCancel={() => {
+              setConvertingOrder(null);
+              setBillDraftData(null);
+            }}
+          />
+        )}
       </Modal>
 
       <ConfirmDialog
         isOpen={deleteDialog.isOpen}
         onClose={() => setDeleteDialog({ isOpen: false, order: null })}
-        onConfirm={confirmDelete}
-        title="Delete Purchase Order"
-        message={`Are you sure you want to delete order ${deleteDialog.order?.order_number}?`}
+        onConfirm={confirmReject}
+        title="Reject Purchase Order"
+        confirmLabel="Reject"
+        message={`Reject purchase order ${deleteDialog.order?.order_number}? It will remain in the list with Rejected status, disable editing or billing, and reject any linked Purchase Bill and stock inward.`}
+      />
+
+      <ConfirmDialog
+        isOpen={restoreDialog.isOpen}
+        onClose={() => setRestoreDialog({ isOpen: false, order: null })}
+        onConfirm={confirmRestoreRejection}
+        title="Restore Rejected Purchase Order"
+        confirmLabel="Restore Rejection"
+        variant="success"
+        message={`Restore purchase order ${restoreDialog.order?.order_number}? This will reverse the rejection and restore any connected Purchase Bill, stock inward, and payment vouchers.`}
+      />
+
+      <ConfirmDialog
+        isOpen={recycleDialog.isOpen}
+        onClose={() => setRecycleDialog({ isOpen: false, order: null })}
+        onConfirm={confirmMoveToRecycleBin}
+        title="Move to Recycle Bin"
+        confirmLabel="Move to Recycle Bin"
+        variant="danger"
+        message={`Move rejected purchase order ${recycleDialog.order?.order_number} to the Recycle Bin? You can recover it later from Settings → Recycle Bin.`}
+      />
+
+      <RejectedEntryDetailsModal
+        isOpen={!!detailsModalOrder}
+        onClose={() => setDetailsModalOrder(null)}
+        record={detailsModalOrder}
+        recordType="purchase_order"
+      />
+
+      <RejectedEntryHistoryModal
+        isOpen={!!historyModalOrder}
+        onClose={() => setHistoryModalOrder(null)}
+        record={historyModalOrder}
+        recordType="purchase_order"
       />
 
       <PageHeader
@@ -402,7 +706,7 @@ export const PurchaseOrders = () => {
           <div className="bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 rounded-xl p-4 flex items-center justify-between">
             <div>
               <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest block">Total Orders</p>
-              <p className="text-xl font-bold font-mono text-slate-900 dark:text-white mt-1 tabular-nums">{filtered.length}</p>
+              <p className="text-xl font-bold font-mono text-slate-900 dark:text-white mt-1 tabular-nums">{activeOrders.length}</p>
             </div>
             <SectionIcon icon={ShoppingCart} className="text-indigo-600 dark:text-indigo-400" size={20} />
           </div>
@@ -428,62 +732,128 @@ export const PurchaseOrders = () => {
             onAction={isReadOnly ? undefined : openCreateModal}
           />
         ) : (
-          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
-            <table className="w-full text-left border-collapse min-w-[750px]">
-              <thead>
+          <div ref={rowAnim.wrapperRef} className="relative overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900 shadow-2xs">
+            <table ref={rowAnim.tableRef} className="w-full text-left border-collapse min-w-[750px]">
+              <thead className={rowAnim.getTheadClassName()}>
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
                   <th className="py-3.5 px-6 w-12 text-center border-r border-slate-200 dark:border-slate-700 bg-amber-100/70 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300">Sr</th>
                   <th className="py-3.5 px-6 w-32">Date</th>
-                  <th className="py-3.5 px-6 w-36">Order #</th>
+                  <th className="py-3.5 px-6 w-44">Order #</th>
                   <th className="py-3.5 px-6">Supplier Name</th>
                   <th className="py-3.5 px-6">Description / Notes</th>
                   <th className="py-3.5 px-6 text-right w-40">Amount</th>
+                  <th className="py-3.5 px-6 text-center">Status</th>
                   <th className="py-3.5 px-6 text-center w-24">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm text-slate-700 dark:text-slate-300">
-                {filtered.map((o, i) => (
-                  <tr key={o.id} className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                    <td className="py-4 px-6 text-center font-mono text-xs text-slate-400 border-r border-slate-100 dark:border-slate-800">{i + 1}</td>
-                    <td className="py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300">{formatDate(o.date)}</td>
-                    <td className="py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300">{o.order_number}</td>
-                    <td className="py-4 px-6 font-bold text-slate-900 dark:text-white uppercase text-sm">{o.supplier_name}</td>
-                    <td className="py-4 px-6 text-slate-600 dark:text-slate-400 truncate max-w-[260px] text-sm">{o.items_description || o.notes || '-'}</td>
-                    <td className="py-4 px-6 text-right font-mono font-bold text-slate-900 dark:text-white text-base tabular-nums">{formatCurrency(o.amount)}</td>
-                    <td className="py-4 px-6 text-center" onClick={(e) => e.stopPropagation()}>
-                      <ActionMenu
-                        items={[
-                          {
-                            label: 'Edit Order',
-                            icon: Edit,
-                            disabled: isReadOnly,
-                            onClick: () => {
-                              setEditingOrder(o);
-                              setFormData({
-                                order_number: o.order_number,
-                                date: o.date,
-                                supplier_name: o.supplier_name,
-                                items_description: o.items_description || '',
-                                amount: o.amount,
-                                notes: o.notes || ''
-                              });
-                              setIsModalOpen(true);
-                            }
-                          },
-                          {
-                            label: 'Delete Order',
-                            icon: Trash2,
-                            variant: 'danger',
-                            disabled: isReadOnly,
-                            onClick: () => setDeleteDialog({ isOpen: true, order: o })
+                {filtered.map((o, i) => {
+                  const c1 = rowAnim.getColRecord(o, 1);
+                  const c2 = rowAnim.getColRecord(o, 2);
+                  const c3 = rowAnim.getColRecord(o, 3);
+                  const c4 = rowAnim.getColRecord(o, 4);
+                  const c5 = rowAnim.getColRecord(o, 5);
+                  const c6 = rowAnim.getColRecord(o, 6);
+                  const isRejected = isOrderRejected(c6);
+                  const billedInfo = getBilledInfo(c6);
+                  const isBilled = Boolean(billedInfo);
+                  return (
+                    <tr
+                      key={o.id}
+                      ref={(el) => rowAnim.registerRowRef(o.id, el)}
+                      className={`border-b border-slate-100 dark:border-slate-800/80 transition-colors ${
+                        isRejected
+                          ? 'bg-rose-50/75 dark:bg-rose-950/25 hover:bg-rose-100/70 dark:hover:bg-rose-950/35'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      } ${rowAnim.getRowClassName(o.id, i, isRejected)}`}
+                    >
+                      <td className={`py-4 px-6 text-center font-mono text-xs border-r border-slate-100 dark:border-slate-800 ${isRejected ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-slate-400'}`}>{rowAnim.getDisplaySr(i)}</td>
+                      <td className={`py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300 ${rowAnim.getColCellClass(o.id, 1)}`}>{formatDate(c1.date)}</td>
+                      <td className={`py-4 px-6 font-mono text-sm text-slate-700 dark:text-slate-300 ${rowAnim.getColCellClass(o.id, 2)}`}>
+                        <div className="flex flex-col gap-1">
+                          <span>{c2.order_number}</span>
+                          {!isRejected && isBilled && (
+                            <span
+                              className="inline-flex items-center gap-1 w-fit px-1.5 py-0.5 text-[10px] font-sans font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded"
+                              title={billedInfo?.billNumber ? `Recorded as Purchase Bill ${billedInfo.billNumber}` : 'Purchase Bill recorded'}
+                            >
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>{billedInfo?.billNumber ? `Billed • ${billedInfo.billNumber}` : 'Billed'}</span>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className={`py-4 px-6 font-bold text-slate-900 dark:text-white uppercase text-sm ${rowAnim.getColCellClass(o.id, 3)}`}>{c3.supplier_name}</td>
+                      <td className={`py-4 px-6 text-slate-600 dark:text-slate-400 truncate max-w-[260px] text-sm ${rowAnim.getColCellClass(o.id, 4)}`}>{c4.items_description || c4.notes || '-'}</td>
+                      <td className={`py-4 px-6 text-right font-mono font-bold text-slate-900 dark:text-white text-base tabular-nums ${rowAnim.getColCellClass(o.id, 5)}`}>{formatCurrency(c5.amount)}</td>
+                      <td className={`py-4 px-6 text-center whitespace-nowrap ${rowAnim.getColCellClass(o.id, 6)}`}>
+                        {isRejected ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-xs font-semibold border border-rose-200 dark:border-rose-800">
+                            Rejected
+                          </span>
+                        ) : isBilled ? (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-xs font-semibold border border-emerald-200/60 dark:border-emerald-900/40">
+                            Billed
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 text-xs font-semibold border border-amber-200/60 dark:border-amber-900/40">
+                            Pending
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-4 px-6 text-center" onClick={(e) => e.stopPropagation()}>
+                        <ActionMenu
+                          items={
+                            isOrderRejected(o)
+                              ? buildRejectedActionMenuItems({
+                                  isReadOnly,
+                                  onViewDetails: () => setDetailsModalOrder(o),
+                                  onViewHistory: () => setHistoryModalOrder(o),
+                                  onRestoreRejection: () => setRestoreDialog({ isOpen: true, order: o }),
+                                  onMoveToRecycleBin: () => setRecycleDialog({ isOpen: true, order: o })
+                                })
+                              : [
+                                  {
+                                    label: 'Record Purchase Bill',
+                                    icon: ReceiptText,
+                                    variant: 'success',
+                                    disabled: isReadOnly || Boolean(getBilledInfo(o)),
+                                    onClick: () => handleOpenRecordBill(o)
+                                  },
+                                  {
+                                    label: 'Edit Order',
+                                    icon: Edit,
+                                    disabled: isReadOnly || Boolean(getBilledInfo(o)),
+                                    onClick: () => {
+                                      if (getBilledInfo(o)) return;
+                                      setEditingOrder(o);
+                                      setIsModalOpen(true);
+                                    }
+                                  },
+                                  {
+                                    label: 'Reject Order',
+                                    icon: XCircle,
+                                    variant: 'danger',
+                                    disabled: isReadOnly,
+                                    onClick: () => {
+                                      setDeleteDialog({ isOpen: true, order: o });
+                                    }
+                                  }
+                                ]
                           }
-                        ]}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+            <TableAnimationOverlay
+              wrapperRef={rowAnim.wrapperRef}
+              tableRef={rowAnim.tableRef}
+              rowRefs={rowAnim.rowRefs}
+              animMap={rowAnim.animMap}
+            />
           </div>
         )}
       </div>

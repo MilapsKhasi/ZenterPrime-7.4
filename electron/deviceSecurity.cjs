@@ -16,6 +16,7 @@ const MAX_FAILED_ATTEMPTS = 5;
 const PROGRESSIVE_COOLDOWNS_SEC = [300, 900, 1800, 3600];
 const ALLOWED_SUPABASE_HOST_REGEX = /^[a-z0-9-]+\.supabase\.co$/i;
 const FETCH_TIMEOUT_MS = 15000;
+const AUTH_CHECK_TIMEOUT_MS = 6000;
 
 const userLocks = new Map();
 
@@ -578,9 +579,9 @@ function getHttpFetcher(net) {
   return (resource, init) => fetch(resource, init);
 }
 
-async function fetchJsonWithTimeout(fetcher, targetUrl, options) {
+async function fetchJsonWithTimeout(fetcher, targetUrl, options, timeoutMs = FETCH_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetcher(targetUrl, {
       ...options,
@@ -621,7 +622,7 @@ function extractPostgrestError(result, fallbackMessage) {
   return fallbackMessage;
 }
 
-async function verifySupabaseToken(fetcher, config, token) {
+async function verifySupabaseToken(fetcher, config, token, timeoutMs = FETCH_TIMEOUT_MS) {
   if (typeof token !== 'string' || token.trim().length < 20) {
     return { user: null, error: 'Unauthorized: Missing or malformed session token.', status: 401 };
   }
@@ -634,12 +635,13 @@ async function verifySupabaseToken(fetcher, config, token) {
         apikey: config.anonKey,
         Authorization: `Bearer ${cleanToken}`,
       },
-    });
+    }, timeoutMs);
     if (!result.ok || !result.data || typeof result.data.id !== 'string') {
       return {
         user: null,
         error: 'Unauthorized: Invalid or expired session token.',
         status: result.status >= 500 ? 503 : 401,
+        retryable: result.status >= 500,
       };
     }
     return {
@@ -739,7 +741,43 @@ function registerDeviceSecurityHandlers(ipcMain, app, net) {
         ? payload.browser_verification_key.trim()
         : '';
 
-      const auth = await verifySupabaseToken(fetcher, config, payload.token);
+      const isNetOffline = Boolean(
+        (net && typeof net.isOnline === 'function' && !net.isOnline()) ||
+        payload.offlineHint === true
+      );
+
+      // Fast-path local cryptographic verification when Electron detects offline startup
+      if (isNetOffline && browserVerificationKey) {
+        const offlineClaims = extractOfflineJwtClaims(payload.token, config.origin);
+        if (offlineClaims) {
+          const localResult = verifyLocalDeviceCredential(app, offlineClaims.userId, browserVerificationKey);
+          if (localResult.verified && isLocalPinEnrolled(app, offlineClaims.userId)) {
+            const rateStatus = getRateLimitStatus(app, offlineClaims.userId);
+            return {
+              success: true,
+              offlineVerified: true,
+              pinEnrolled: true,
+              deviceVerified: true,
+              isLegacyAccount: false,
+              deviceId: localResult.deviceId,
+              deviceName: localResult.deviceName,
+              rateLimit: rateStatus,
+            };
+          }
+        }
+        // If truly offline and local verification failed, fail closed cleanly without hanging
+        if (net && typeof net.isOnline === 'function' && !net.isOnline()) {
+          return {
+            success: false,
+            retryable: true,
+            pinEnrolled: false,
+            deviceVerified: false,
+            error: 'Device is offline and not previously authorized on this computer. Connect to the internet to verify.',
+          };
+        }
+      }
+
+      const auth = await verifySupabaseToken(fetcher, config, payload.token, AUTH_CHECK_TIMEOUT_MS);
       if (!auth.user) {
         // Offline desktop resilience: ONLY when Supabase is unreachable due to a network error
         // (NEVER on HTTP 401/403 token rejection), allow verification against the locally persisted
@@ -1145,7 +1183,7 @@ function registerDeviceSecurityHandlers(ipcMain, app, net) {
           let meta = null;
           try {
             const metaParams = new URLSearchParams({
-              select: 'trial_start,trial_end,created_at,license_type',
+              select: '*',
               id: `eq.${userId}`,
               limit: '1',
             });
@@ -1157,17 +1195,35 @@ function registerDeviceSecurityHandlers(ipcMain, app, net) {
 
           const now = new Date();
           const trialStart = now.toISOString();
-          const finalStart = (meta && (meta.created_at || meta.trial_start)) || trialStart;
-          const finalEnd = new Date(new Date(finalStart).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
+          const finalStart = (meta && (meta.trial_start || meta.created_at)) || trialStart;
+          const computedEnd = new Date(new Date(finalStart).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
+          const finalEnd = (meta && meta.trial_end) || computedEnd;
+          const existingType = String((meta && meta.license_type) || '').trim().toLowerCase();
+          const rawDevFlag = meta && meta.is_developer;
+          const isDevFlag =
+            rawDevFlag === true ||
+            rawDevFlag === 1 ||
+            (typeof rawDevFlag === 'string' &&
+              ['true', 'yes', 'y', 't', '1'].includes(rawDevFlag.trim().toLowerCase()));
+          const isDevOrPaid =
+            isDevFlag ||
+            existingType === 'developer' ||
+            existingType === 'standard' ||
+            existingType === 'professional' ||
+            existingType === 'advanced';
+          const preservedLicenseType = (meta && meta.license_type) || 'evaluation';
+          const preservedLicenseStatus = isDevOrPaid
+            ? (meta && meta.license_status) || 'active'
+            : (meta && meta.license_status) || (new Date(finalEnd).getTime() > Date.now() ? 'active' : 'expired');
 
           const upsertPayload = {
             id: userId,
-            full_name: (email || '').split('@')[0] || 'User',
+            full_name: (meta && meta.full_name) || (email || '').split('@')[0] || 'User',
             z_pin: encodedPinRecord,
             trial_start: finalStart,
             trial_end: finalEnd,
-            license_type: (meta && meta.license_type) || 'evaluation',
-            license_status: new Date(finalEnd).getTime() > Date.now() ? 'active' : 'expired',
+            license_type: preservedLicenseType,
+            license_status: preservedLicenseStatus,
           };
 
           const upsertParams = new URLSearchParams({ on_conflict: 'id' });
@@ -1186,20 +1242,41 @@ function registerDeviceSecurityHandlers(ipcMain, app, net) {
             dbSaved = true;
           } else {
             lastDbErrorMessage = extractPostgrestError(upsRes, `Profile upsert failed (${upsRes.status})`);
-            const minRes = await supabaseRestRequest(
+            const compatPayload = {
+              id: userId,
+              full_name: (meta && meta.full_name) || (email || '').split('@')[0] || 'User',
+              z_pin: encodedPinRecord,
+              license_type: preservedLicenseType,
+              license_status: preservedLicenseStatus,
+            };
+            const compatRes = await supabaseRestRequest(
               fetcher,
               config,
               token,
               'profiles',
               'POST',
               upsertParams,
-              { id: userId, z_pin: encodedPinRecord },
+              compatPayload,
               { Prefer: 'resolution=merge-duplicates,return=minimal' }
             );
-            if (minRes.ok) {
+            if (compatRes.ok) {
               dbSaved = true;
             } else {
-              lastDbErrorMessage = extractPostgrestError(minRes, `Minimal profile upsert failed (${minRes.status})`);
+              const minRes = await supabaseRestRequest(
+                fetcher,
+                config,
+                token,
+                'profiles',
+                'POST',
+                upsertParams,
+                { id: userId, z_pin: encodedPinRecord },
+                { Prefer: 'resolution=merge-duplicates,return=minimal' }
+              );
+              if (minRes.ok) {
+                dbSaved = true;
+              } else {
+                lastDbErrorMessage = extractPostgrestError(minRes, `Minimal profile upsert failed (${minRes.status})`);
+              }
             }
           }
         } catch (err) {

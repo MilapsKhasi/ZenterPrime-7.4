@@ -66,7 +66,11 @@ const Cashbook = () => {
     loadData();
     const handleSettingsChange = () => loadData();
     window.addEventListener('appSettingsChanged', handleSettingsChange);
-    return () => window.removeEventListener('appSettingsChanged', handleSettingsChange);
+    window.addEventListener('workspaceSynced', handleSettingsChange);
+    return () => {
+      window.removeEventListener('appSettingsChanged', handleSettingsChange);
+      window.removeEventListener('workspaceSynced', handleSettingsChange);
+    };
   }, [activeCompany?.id, companyLoading]);
 
   const stats = useMemo(() => {
@@ -144,17 +148,19 @@ const Cashbook = () => {
 
     try {
       if (data.id && typeof data.id === 'string' && !data.id.startsWith('local_')) {
-        await supabase.from('cashbooks').update(payload).eq('id', data.id);
+        const { error } = await supabase.from('cashbooks').update(payload).eq('id', data.id);
+        if (error) throw error;
       } else {
-        await supabase.from('cashbooks').insert([{ ...payload, created_at: new Date().toISOString() }]);
+        const { error } = await supabase.from('cashbooks').insert([{ ...payload, created_at: new Date().toISOString() }]);
+        if (error) throw error;
       }
       await loadData();
+      setViewState('list');
+      setEditingEntry(null);
     } catch (e: any) {
-      alert("Save Failed.");
+      alert("Save Failed: " + (e?.message || 'Unknown error'));
     } finally { 
       setLoading(false);
-      setViewState('list'); 
-      setEditingEntry(null); 
     }
   };
 
@@ -165,8 +171,11 @@ const Cashbook = () => {
       verifyAction('Delete Cashbook Entry', async () => {
         setLoading(true);
         try {
-          await supabase.from('cashbooks').update({ is_deleted: true }).eq('id', id);
+          const { error } = await supabase.from('cashbooks').update({ is_deleted: true }).eq('id', id);
+          if (error) throw error;
           await loadData();
+        } catch (e: any) {
+          alert("Delete Failed: " + (e?.message || 'Unknown error'));
         } finally {
           setLoading(false);
         }

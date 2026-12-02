@@ -33,7 +33,7 @@ const Layout = () => {
   const [isExportDataOpen, setIsExportDataOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const { activeCompany, setCompany } = useCompany();
-  const { isWorkspaceLimitReached, devMode, isReadOnly } = useLicense();
+  const { isWorkspaceLimitReached, devMode, isReadOnly, hasEntitlement } = useLicense();
   const { verifyAction } = useSecurityDemo();
   const navigate = useNavigate();
   const location = useLocation();
@@ -49,14 +49,26 @@ const Layout = () => {
         return;
       }
       if (type === 'purchase_order') {
+        if (!hasEntitlement('purchaseOrders')) {
+          setPremiumNotice({ isOpen: true, title: 'Purchase Orders', edition: 'Professional Edition' });
+          return;
+        }
         navigate('/purchase-orders', { state: { createNew: true, t: Date.now() } });
         return;
       }
       if (type === 'stock_group') {
+        if (!hasEntitlement('stockGroups')) {
+          setPremiumNotice({ isOpen: true, title: 'Stock Groups', edition: 'Professional Edition' });
+          return;
+        }
         navigate('/stock-groups', { state: { createNew: true, t: Date.now() } });
         return;
       }
       if (type === 'stock_godown') {
+        if (!hasEntitlement('godowns')) {
+          setPremiumNotice({ isOpen: true, title: 'Godowns', edition: 'Professional Edition' });
+          return;
+        }
         navigate('/godowns', { state: { createNew: true, t: Date.now() } });
         return;
       }
@@ -302,7 +314,7 @@ const Layout = () => {
       } else {
         const { error } = await supabase
           .from('companies')
-          .insert([payload]);
+          .insert([{ ...payload, is_deleted: false }]);
         if (error) throw error;
       }
 
@@ -363,15 +375,15 @@ const Layout = () => {
       items: [
         { icon: ReceiptText, label: 'Purchase Bills', path: '/bills', createType: 'purchase_bill' },
         { icon: ArrowUpCircle, label: 'Pay Supplier', path: '/make-payment', createType: 'make_payment' },
-        { icon: ShoppingCart, label: 'Purchase Orders', path: '/purchase-orders', createType: 'purchase_order' },
+        { icon: ShoppingCart, label: 'Purchase Orders', path: '/purchase-orders', createType: 'purchase_order', requiredFeature: 'purchaseOrders' as const },
       ]
     },
     {
       groupName: 'Stock',
       items: [
         { icon: Package, label: 'Stock Items', path: '/stock', createType: 'stock_item' },
-        { icon: FolderPlus, label: 'Stock Groups', path: '/stock-groups', createType: 'stock_group' },
-        { icon: Building, label: 'Godowns', path: '/godowns', createType: 'stock_godown' },
+        { icon: FolderPlus, label: 'Stock Groups', path: '/stock-groups', createType: 'stock_group', requiredFeature: 'stockGroups' as const },
+        { icon: Building, label: 'Godowns', path: '/godowns', createType: 'stock_godown', requiredFeature: 'godowns' as const },
       ]
     },
     {
@@ -528,7 +540,17 @@ const Layout = () => {
             {/* Export Data Button */}
             <button
               type="button"
-              onClick={() => setIsExportDataOpen(true)}
+              onClick={() => {
+                if (!hasEntitlement('workspaceExport')) {
+                  setPremiumNotice({
+                    isOpen: true,
+                    title: 'Workspace Data Export',
+                    edition: 'Professional Edition'
+                  });
+                  return;
+                }
+                setIsExportDataOpen(true);
+              }}
               className="h-[34px] px-3.5 rounded-[4px] font-normal text-[13.5px] flex items-center gap-2 whitespace-nowrap transition-colors bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none cursor-pointer"
               title="Export Workspace Data (Excel, CSV, JSON)"
             >
@@ -642,16 +664,18 @@ const Layout = () => {
               )}
               {group.items.map((item: any, iIdx) => {
                 const IconComponent = item.icon;
-                if (item.isPremium) {
+                const isFeatureLocked = Boolean(item.requiredFeature && !hasEntitlement(item.requiredFeature));
+                if (item.isPremium || isFeatureLocked) {
+                  const requiredEdition = item.edition || 'Professional Edition';
                   return (
                     <button
-                      key={iIdx}
+                      key={item.path || iIdx}
                       type="button"
                       onClick={() => {
                         setPremiumNotice({
                           isOpen: true,
                           title: item.label,
-                          edition: item.edition || 'Standard & Advanced Edition'
+                          edition: requiredEdition
                         });
                       }}
                       className="w-full flex items-center justify-between px-3 py-2 rounded transition-colors text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-950/20 group cursor-pointer"
@@ -663,7 +687,7 @@ const Layout = () => {
                         )}
                       </div>
                       {(isSidebarOpen || isMobileMenuOpen) && (
-                        <span className="text-[11px] ml-1 shrink-0" title={`${item.label} (${item.edition})`}>👑</span>
+                        <span className="text-[11px] ml-1 shrink-0" title={`${item.label} (${requiredEdition})`}>👑</span>
                       )}
                     </button>
                   );

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, Save, Printer, Truck, Calendar, User, FileText, AlertTriangle, Package, ShoppingCart, Loader2 } from 'lucide-react';
 import { supabase, getAuthUser } from '../lib/supabase';
-import { getActiveCompanyId, safeSupabaseSave, ensureParty, ensureStockItems, normalizeBill, fetchStockItemsWithBalance } from '../utils/helpers';
+import { getActiveCompanyId, safeSupabaseSave, ensureParty, ensureStockItems, normalizeBill, fetchStockItemsWithBalance, isRejectedRecord } from '../utils/helpers';
 import Modal from './Modal';
 import StockForm from './StockForm';
 import BillForm from './BillForm';
@@ -9,6 +9,8 @@ import ItemSelectDropdown from './ItemSelectDropdown';
 import { InvoicePrintModal } from './InvoicePrintModal';
 import { recordActivity } from '../utils/activityTracker';
 import { getDraft, saveDraft, clearDraft } from '../utils/draftManager';
+import { saveStockItemRecord } from '../utils/itemAlias';
+import { useCompany } from '../context/CompanyContext';
 
 interface DeliveryChallanFormProps {
   initialData?: any;
@@ -21,7 +23,8 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
   onSubmit,
   onCancel
 }) => {
-  const cid = getActiveCompanyId();
+  const { activeCompany } = useCompany();
+  const cid = activeCompany?.id || getActiveCompanyId();
 
   const [date, setDate] = useState<string>(
     initialData?.date || new Date().toISOString().split('T')[0]
@@ -107,7 +110,9 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
     if (initialData?.items && Array.isArray(initialData.items) && initialData.items.length > 0) {
       return initialData.items.map((item: any) => ({
         id: item.id || Math.random().toString(),
+        item_id: item.item_id || item.itemId || null,
         item_name: item.item_name || item.description || '',
+        alias: item.alias || '',
         hsn: item.hsn || '',
         quantity: item.quantity || 1,
         unit: item.unit || 'PCS',
@@ -117,7 +122,7 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
       }));
     }
     return [
-      { id: '1', item_name: '', hsn: '', quantity: 1, unit: 'PCS', rate: 0, tax_rate: 0, amount: 0 }
+      { id: '1', item_id: null, item_name: '', alias: '', hsn: '', quantity: 1, unit: 'PCS', rate: 0, tax_rate: 0, amount: 0 }
     ];
   });
 
@@ -145,7 +150,7 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
   // Auto-save draft on changes
   useEffect(() => {
     if (!cid) return;
-    const isMeaningful = partyName?.trim() || vehicleNo?.trim() || notes?.trim() || lineItems.some(i => i.item_name?.trim() || i.quantity > 1 || i.rate > 0);
+    const isMeaningful = partyName?.trim() || vehicleNo?.trim() || notes?.trim() || lineItems.some(i => i.item_name?.trim() || i.alias?.trim() || i.quantity > 1 || i.rate > 0);
     if (isMeaningful) {
       saveDraft(draftKey, {
         date, challanNumber, partyName, vehicleNo, driverName, ewayBillNo, dispatchDestination, notes, lineItems
@@ -196,6 +201,17 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
     };
 
     loadRefData();
+    const handleRefresh = () => {
+      loadRefData();
+    };
+    window.addEventListener('partiesUpdated', handleRefresh);
+    window.addEventListener('stockUpdated', handleRefresh);
+    window.addEventListener('workspaceSynced', handleRefresh);
+    return () => {
+      window.removeEventListener('partiesUpdated', handleRefresh);
+      window.removeEventListener('stockUpdated', handleRefresh);
+      window.removeEventListener('workspaceSynced', handleRefresh);
+    };
   }, [cid]);
 
   // Check for duplicate challan number
@@ -278,7 +294,10 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
       const row = { ...updated[index] };
 
       if (selected) {
+        const hadExistingItem = Boolean(row.item_id || row.item_name);
+        row.item_id = selected.id;
         row.item_name = selected.name || '';
+        row.alias = selected.alias ? String(selected.alias) : (hadExistingItem ? '' : (row.alias || ''));
         row.hsn = selected.hsn || '';
         row.unit = selected.unit || 'PCS';
         row.rate = selected.selling_price !== undefined && selected.selling_price !== null && selected.selling_price !== ''
@@ -286,7 +305,9 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
           : Number(selected.rate || 0);
         row.tax_rate = selected.tax_rate || 0;
       } else {
+        row.item_id = null;
         row.item_name = '';
+        row.alias = '';
       }
 
       const qty = parseFloat(row.quantity) || 0;
@@ -303,33 +324,13 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
       const user = await getAuthUser();
       if (user) recordActivity(user.id, user.email || '');
 
-      let insertedItem: any;
-      if (itemModal.initialData?.id) {
-        let res = await supabase.from('stock_items').update({ ...itemData }).eq('id', itemModal.initialData.id).select();
-        if (res.error && (res.error.message?.includes('selling_price') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
-          const { selling_price, ...cleanData } = itemData;
-          res = await supabase.from('stock_items').update(cleanData).eq('id', itemModal.initialData.id).select();
-        }
-        insertedItem = (res.data && res.data[0]) ? res.data[0] : { ...itemData, id: itemModal.initialData.id };
-      } else {
-        const storageData = { ...itemData, company_id: cid, is_deleted: false };
-        let res = await supabase.from('stock_items').insert([storageData]).select();
-        if (res.error && (res.error.message?.includes('selling_price') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
-          const { selling_price, ...cleanData } = storageData;
-          res = await supabase.from('stock_items').insert([cleanData]).select();
-        }
-
-        insertedItem = (res.data && res.data[0]) ? res.data[0] : null;
-        if (!insertedItem) {
-          const { data: fetchRes } = await supabase.from('stock_items')
-            .select('*')
-            .eq('company_id', cid)
-            .eq('name', itemData.name)
-            .eq('is_deleted', false)
-            .maybeSingle();
-          insertedItem = fetchRes || itemData;
-        }
-      }
+      const res = await saveStockItemRecord({
+        companyId: cid,
+        itemData,
+        editingId: itemModal.initialData?.id || null
+      });
+      if (res.error) throw res.error;
+      const insertedItem = res.data;
 
       window.dispatchEvent(new Event('stockUpdated'));
       const stockData = await fetchStockItemsWithBalance(cid);
@@ -374,7 +375,7 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
   const addLineItem = () => {
     setLineItems(prev => [
       ...prev,
-      { id: Math.random().toString(), item_name: '', hsn: '', quantity: 1, unit: 'PCS', rate: 0, tax_rate: 0, amount: 0 }
+      { id: Math.random().toString(), item_id: null, item_name: '', alias: '', hsn: '', quantity: 1, unit: 'PCS', rate: 0, tax_rate: 0, amount: 0 }
     ]);
   };
 
@@ -388,6 +389,10 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
   const grandTotal = subtotal;
 
   const handleSave = async (shouldPrint: boolean = false, isSaveAndNew: boolean = false) => {
+    if (isRejectedRecord(initialData)) {
+      alert('This Delivery Challan is Rejected and cannot be edited.');
+      return;
+    }
     if (!cid) {
       alert('Workspace company not loaded.');
       return;
@@ -509,6 +514,7 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
             stock_item_id: itemId,
             item_name: i.item_name,
             itemName: i.item_name,
+            alias: i.alias || '',
             hsn: i.hsn,
             quantity: Number(i.quantity) || 0,
             unit: i.unit,
@@ -815,7 +821,14 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
           <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold">
             <tr>
               <th className="p-3 w-10 text-center border-r border-slate-200 dark:border-slate-700">#</th>
-              <th className="p-3 text-left border-r border-slate-200 dark:border-slate-700 min-w-[220px]">Particulars</th>
+              <th className="p-0 text-left border-r border-slate-200 dark:border-slate-700 min-w-[260px] sm:min-w-[380px]">
+                <div className="flex items-center">
+                  <span className="p-3 flex-1 sm:min-w-[220px]">Particulars</span>
+                  <span className="hidden sm:block p-3 w-[160px] shrink-0 border-l border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
+                    Alias
+                  </span>
+                </div>
+              </th>
               <th className="p-3 text-left w-24 border-r border-slate-200 dark:border-slate-700">HSN Code</th>
               <th className="p-3 text-center w-24 border-r border-slate-200 dark:border-slate-700">Quantity</th>
               <th className="p-3 text-center w-20 border-r border-slate-200 dark:border-slate-700">Unit</th>
@@ -828,9 +841,12 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
             {lineItems.map((item, idx) => (
               <tr key={item.id || idx}>
                 <td className="p-2.5 text-center text-slate-400 border-r border-slate-100 dark:border-slate-800">{idx + 1}</td>
-                <td className="p-0 border-r border-slate-100 dark:border-slate-800 min-w-[220px]">
+                <td className="p-0 border-r border-slate-100 dark:border-slate-800 min-w-[260px] sm:min-w-[380px]">
                   <ItemSelectDropdown
                     value={item.item_name}
+                    itemId={item.item_id}
+                    aliasValue={item.alias || ''}
+                    onAliasChange={(val) => handleLineChange(idx, 'alias', val)}
                     stockItems={stockItemsList}
                     onSelect={(selectedItem) => selectStockItemForDCRow(idx, selectedItem)}
                     onAddNewItem={() => setItemModal({ isOpen: true, rowIdx: idx, initialData: null })}
@@ -1131,7 +1147,7 @@ export const DeliveryChallanForm: React.FC<DeliveryChallanFormProps> = ({
           isOpen={true}
           onClose={() => setPurchaseDraftModal({ isOpen: false, initialData: null })}
           title="Create Purchase Bill for Stock Shortage"
-          maxWidth="max-w-5xl"
+          maxWidth="max-w-7xl"
         >
           <BillForm
             initialData={purchaseDraftModal.initialData}

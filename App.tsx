@@ -20,14 +20,27 @@ import PurchaseOrders from './pages/PurchaseOrders';
 import StockGroups from './pages/StockGroups';
 import Godowns from './pages/Godowns';
 import { CompanyProvider, useCompany } from './context/CompanyContext';
-import { LicenseProvider } from './context/LicenseContext';
+import { LicenseProvider, useLicense } from './context/LicenseContext';
 import { SecurityDemoProvider } from './context/SecurityDemoContext';
 import { DeviceVerificationProvider, useDeviceVerification } from './context/DeviceVerificationContext';
 import { DeviceVerificationGate } from './components/DeviceVerificationGate';
+import { LicenseBeaconGate } from './components/LicenseBeaconGate';
+import type { EntitlementKey } from './lib/licensing';
 import { DesktopStandaloneTitleBar } from './components/DesktopWindowControls';
 import { isElectron } from './utils/electronHelper';
-import { supabase, isNetworkError, readPersistedSupabaseSession, refreshSessionOnReconnect } from './lib/supabase';
+import { supabase, isNetworkError, isEffectivelyOffline, readPersistedSupabaseSession, refreshSessionOnReconnect } from './lib/supabase';
 import { Database, AlertCircle, Copy, Check } from 'lucide-react';
+
+const RestrictedModuleRoute: React.FC<{ feature: EntitlementKey; children: React.ReactNode }> = ({
+  feature,
+  children,
+}) => {
+  const { hasEntitlement, isLicenseResolved } = useLicense();
+  if (isLicenseResolved && !hasEntitlement(feature)) {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
+};
 
 const AppContent = () => {
   const [session, setSession] = useState<any>(null);
@@ -43,7 +56,7 @@ const AppContent = () => {
   useEffect(() => {
     const checkSchema = async (sess: any) => {
       if (!sess) return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isEffectivelyOffline()) {
         setDbError(null);
         return;
       }
@@ -127,7 +140,7 @@ const AppContent = () => {
         }
       } else {
         const persisted = readPersistedSupabaseSession();
-        if (persisted && typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (persisted && isEffectivelyOffline()) {
           setSession(persisted);
         } else {
           setSession(null);
@@ -273,7 +286,7 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
   const isOfflineMode = typeof window !== 'undefined' && (
     localStorage.getItem('use_offline_mode') === 'true' ||
     localStorage.getItem('local_session_user') !== null ||
-    (typeof navigator !== 'undefined' && !navigator.onLine)
+    isEffectivelyOffline()
   );
 
   if ((dbError === "CONNECTION_ERROR" && !isOfflineMode) || (session && dbError === "SCHEMA_MISSING")) {
@@ -347,7 +360,9 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
           element={
             authenticated ? (
               <DeviceVerificationGate>
-                <Companies />
+                <LicenseBeaconGate>
+                  <Companies />
+                </LicenseBeaconGate>
               </DeviceVerificationGate>
             ) : (
               <Navigate to="/login" replace />
@@ -360,7 +375,9 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
           element={
             authenticated ? (
               <DeviceVerificationGate>
-                {activeCompany ? <Layout /> : <Navigate to="/companies" replace />}
+                <LicenseBeaconGate>
+                  {activeCompany ? <Layout /> : <Navigate to="/companies" replace />}
+                </LicenseBeaconGate>
               </DeviceVerificationGate>
             ) : (
               <Navigate to="/login" replace />
@@ -380,9 +397,9 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
           <Route path="cashbook" element={<Cashbook />} />
           <Route path="additional-charges" element={<AdditionalCharges />} />
           <Route path="stock" element={<Stock />} />
-          <Route path="stock-groups" element={<StockGroups />} />
-          <Route path="godowns" element={<Godowns />} />
-          <Route path="purchase-orders" element={<PurchaseOrders />} />
+          <Route path="stock-groups" element={<RestrictedModuleRoute feature="stockGroups"><StockGroups /></RestrictedModuleRoute>} />
+          <Route path="godowns" element={<RestrictedModuleRoute feature="godowns"><Godowns /></RestrictedModuleRoute>} />
+          <Route path="purchase-orders" element={<RestrictedModuleRoute feature="purchaseOrders"><PurchaseOrders /></RestrictedModuleRoute>} />
           <Route path="reports" element={<Reports />} />
         </Route>
         

@@ -1,23 +1,34 @@
-import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useRef, useLayoutEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Plus } from 'lucide-react';
+import { filterAndRankStockItems, normalizeAlias } from '../utils/itemAlias';
 
 interface ItemSelectDropdownProps {
   value: string;
+  itemId?: string | number | null;
+  aliasValue?: string;
+  onAliasChange?: (alias: string) => void;
   stockItems: any[];
   onSelect: (item: any) => void;
   onAddNewItem: () => void;
   onEditItem?: (item: any) => void;
   placeholder?: string;
+  aliasPlaceholder?: string;
+  showAliasField?: boolean;
 }
 
 const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
   value,
+  itemId,
+  aliasValue = '',
+  onAliasChange,
   stockItems,
   onSelect,
   onAddNewItem,
   onEditItem,
-  placeholder = "Select Item..."
+  placeholder = 'Select Item...',
+  aliasPlaceholder = 'Enter alias...',
+  showAliasField = true
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -31,7 +42,7 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
     openUpwards: boolean;
   }>({
     left: 0,
-    width: 280,
+    width: 320,
     maxHeight: 260,
     openUpwards: false
   });
@@ -48,20 +59,23 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
     const preferredHeight = 260;
 
     const openUpwards = spaceBelow < preferredHeight && spaceAbove > spaceBelow;
+    const maxViewportWidth = Math.max(240, window.innerWidth - 20);
+    const dropdownWidth = Math.min(Math.max(rect.width, showAliasField ? 340 : 280), maxViewportWidth);
+    const left = Math.max(10, Math.min(rect.left, window.innerWidth - dropdownWidth - 10));
 
     if (openUpwards) {
       setCoords({
         bottom: window.innerHeight - rect.top + 4,
-        left: Math.max(10, Math.min(rect.left, window.innerWidth - 300)),
-        width: Math.max(rect.width, 280),
+        left,
+        width: dropdownWidth,
         maxHeight: Math.min(280, Math.max(150, spaceAbove - 20)),
         openUpwards: true
       });
     } else {
       setCoords({
         top: rect.bottom + 4,
-        left: Math.max(10, Math.min(rect.left, window.innerWidth - 300)),
-        width: Math.max(rect.width, 280),
+        left,
+        width: dropdownWidth,
         maxHeight: Math.min(280, Math.max(150, spaceBelow - 20)),
         openUpwards: false
       });
@@ -78,7 +92,12 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
         window.removeEventListener('resize', updatePosition);
       };
     }
-  }, [isOpen]);
+  }, [isOpen, showAliasField]);
+
+  const closeDropdown = () => {
+    setIsOpen(false);
+    setSearchTerm('');
+  };
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -90,7 +109,7 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
         menuRef.current &&
         !menuRef.current.contains(target)
       ) {
-        setIsOpen(false);
+        closeDropdown();
       }
     };
     if (isOpen) {
@@ -99,23 +118,18 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
-  const filteredItems = stockItems.filter(item => {
-    if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase().trim();
-    return (
-      (item.name && item.name.toLowerCase().includes(term)) ||
-      (item.sku && item.sku.toLowerCase().includes(term)) ||
-      (item.hsn && item.hsn.toLowerCase().includes(term))
-    );
-  });
+  const rankedMatches = useMemo(
+    () => filterAndRankStockItems(stockItems, searchTerm, 'item'),
+    [stockItems, searchTerm]
+  );
 
   useEffect(() => {
     if (isOpen) {
-      setHighlightedIndex(filteredItems.length > 0 ? 0 : -1);
+      setHighlightedIndex(rankedMatches.length > 0 ? 0 : -1);
     }
-  }, [searchTerm, isOpen, filteredItems.length]);
+  }, [searchTerm, isOpen, rankedMatches.length]);
 
-  const handleOpen = () => {
+  const handleOpenItem = () => {
     setIsOpen(true);
     setSearchTerm('');
     setHighlightedIndex(stockItems.length > 0 ? 0 : -1);
@@ -123,23 +137,78 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
       updatePosition();
       inputRef.current?.focus();
       inputRef.current?.select();
-    }, 30);
+    }, 20);
+  };
+
+  const handleSelectItem = (item: any) => {
+    onSelect(item);
+    closeDropdown();
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDropdown();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => Math.min(prev + 1, rankedMatches.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => Math.max(prev - 1, -1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.ctrlKey || e.metaKey) {
+        const target =
+          highlightedIndex >= 0 && highlightedIndex < rankedMatches.length
+            ? rankedMatches[highlightedIndex].item
+            : rankedMatches.length > 0
+              ? rankedMatches[0].item
+              : null;
+        closeDropdown();
+        if (target) {
+          if (onEditItem) onEditItem(target);
+          else onSelect(target);
+        }
+      } else {
+        if (highlightedIndex === -1) {
+          closeDropdown();
+          onAddNewItem();
+        } else if (highlightedIndex >= 0 && highlightedIndex < rankedMatches.length) {
+          handleSelectItem(rankedMatches[highlightedIndex].item);
+        } else if (rankedMatches.length > 0) {
+          handleSelectItem(rankedMatches[0].item);
+        } else {
+          closeDropdown();
+          onAddNewItem();
+        }
+      }
+    } else if (e.key === 'Tab') {
+      closeDropdown();
+    }
   };
 
   return (
-    <div ref={containerRef} className="relative w-full h-full min-w-[200px]">
+    <div
+      ref={containerRef}
+      className={`relative w-full h-full flex ${
+        showAliasField ? 'flex-col sm:flex-row min-w-[260px] sm:min-w-[380px]' : 'min-w-[200px]'
+      }`}
+    >
+      {/* Existing Item Field */}
       <div
         tabIndex={0}
         role="button"
         aria-expanded={isOpen}
-        onClick={handleOpen}
+        onClick={handleOpenItem}
         onKeyDown={(e) => {
           if (!isOpen && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')) {
             e.preventDefault();
-            handleOpen();
+            handleOpenItem();
           }
         }}
-        className="w-full h-10 px-3 flex items-center justify-between cursor-pointer bg-transparent hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors focus:outline-none focus:ring-1 focus:ring-primary rounded"
+        className={`flex-1 min-w-0 ${showAliasField ? 'sm:min-w-[220px]' : ''} h-10 px-3 flex items-center justify-between cursor-pointer bg-transparent hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors focus:outline-none focus:ring-1 focus:ring-primary focus:ring-inset rounded-none`}
       >
         {isOpen ? (
           <input
@@ -153,53 +222,7 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
             placeholder={value || placeholder}
             className="w-full h-full bg-transparent outline-none text-sm font-medium text-slate-900 dark:text-white uppercase placeholder:text-slate-400"
             onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                setIsOpen(false);
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setHighlightedIndex((prev) => Math.min(prev + 1, filteredItems.length - 1));
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setHighlightedIndex((prev) => Math.max(prev - 1, -1));
-              } else if (e.key === 'Enter') {
-                e.preventDefault();
-                e.stopPropagation();
-                if (e.ctrlKey || e.metaKey) {
-                  if (highlightedIndex >= 0 && highlightedIndex < filteredItems.length) {
-                    const itemToEdit = filteredItems[highlightedIndex];
-                    setIsOpen(false);
-                    if (onEditItem) {
-                      onEditItem(itemToEdit);
-                    } else if (onSelect) {
-                      onSelect(itemToEdit);
-                    }
-                  } else if (filteredItems.length > 0) {
-                    const itemToEdit = filteredItems[0];
-                    setIsOpen(false);
-                    if (onEditItem) onEditItem(itemToEdit);
-                  }
-                } else {
-                  if (highlightedIndex === -1) {
-                    setIsOpen(false);
-                    onAddNewItem();
-                  } else if (highlightedIndex >= 0 && highlightedIndex < filteredItems.length) {
-                    onSelect(filteredItems[highlightedIndex]);
-                    setIsOpen(false);
-                  } else if (filteredItems.length > 0) {
-                    onSelect(filteredItems[0]);
-                    setIsOpen(false);
-                  } else {
-                    setIsOpen(false);
-                    onAddNewItem();
-                  }
-                }
-              } else if (e.key === 'Tab') {
-                setIsOpen(false);
-              }
-            }}
+            onKeyDown={handleSearchKeyDown}
           />
         ) : (
           <span
@@ -212,6 +235,32 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
         )}
         <ChevronDown className="w-4 h-4 text-slate-400 shrink-0 ml-1 pointer-events-none" />
       </div>
+
+      {/* Attached Free-Text Alias Field */}
+      {showAliasField && (
+        <div className="w-full sm:w-[160px] sm:shrink-0 h-9 sm:h-10 border-t sm:border-t-0 sm:border-l border-slate-200 dark:border-slate-700/80 bg-slate-50/40 dark:bg-slate-800/30 flex items-center">
+          <span className="sm:hidden pl-3 pr-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 shrink-0 select-none">
+            Alias
+          </span>
+          <input
+            type="text"
+            aria-label="Item Alias"
+            value={aliasValue}
+            placeholder={aliasPlaceholder}
+            onFocus={() => {
+              if (isOpen) closeDropdown();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isOpen) closeDropdown();
+            }}
+            onChange={(e) => {
+              onAliasChange?.(e.target.value);
+            }}
+            className="w-full h-full px-2.5 bg-transparent outline-none text-xs font-medium text-slate-700 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-800 focus:ring-1 focus:ring-primary focus:ring-inset transition-colors"
+          />
+        </div>
+      )}
 
       {isOpen &&
         createPortal(
@@ -234,7 +283,7 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
               onMouseEnter={() => setHighlightedIndex(-1)}
               onMouseDown={(e) => {
                 e.preventDefault();
-                setIsOpen(false);
+                closeDropdown();
                 onAddNewItem();
               }}
               className={`w-full text-left px-3 py-2.5 text-xs font-bold flex items-center justify-between transition-colors sticky top-0 z-20 cursor-pointer shrink-0 border-b border-slate-200 dark:border-slate-800 ${
@@ -254,15 +303,19 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
 
             {/* List of Stock Items */}
             <div className="overflow-y-auto custom-scrollbar flex-1 max-h-[220px]">
-              {filteredItems.length === 0 ? (
+              {rankedMatches.length === 0 ? (
                 <div className="px-3 py-4 text-xs text-slate-400 dark:text-slate-500 text-center italic">
-                  No matching item found. Click "+ Add New Item" above to create it.
+                  No matching item found. Click &quot;+ Add New Item&quot; above to create it.
                 </div>
               ) : (
-                filteredItems.map((item, idx) => {
+                rankedMatches.map(({ item, matchedByAlias }, idx) => {
                   const qtyVal = item.in_stock !== undefined && item.in_stock !== null ? item.in_stock : 0;
                   const unitStr = item.unit ? ` ${item.unit}` : '';
-                  const isSelected = item.name?.toLowerCase().trim() === value?.toLowerCase().trim();
+                  const itemAlias = normalizeAlias(item.alias);
+                  const isSelected =
+                    itemId !== undefined && itemId !== null && String(itemId).trim() !== ''
+                      ? String(item.id) === String(itemId)
+                      : item.name?.toLowerCase().trim() === value?.toLowerCase().trim();
                   const isHighlighted = highlightedIndex === idx;
 
                   return (
@@ -277,12 +330,11 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
                       onMouseDown={(e) => {
                         e.preventDefault();
                         if (e.ctrlKey || e.metaKey) {
-                          setIsOpen(false);
+                          closeDropdown();
                           if (onEditItem) onEditItem(item);
                           else onSelect(item);
                         } else {
-                          onSelect(item);
-                          setIsOpen(false);
+                          handleSelectItem(item);
                         }
                       }}
                       className={`px-3 py-2.5 text-xs cursor-pointer flex items-center justify-between border-b border-slate-100 dark:border-slate-800/60 transition-colors ${
@@ -293,11 +345,26 @@ const ItemSelectDropdown: React.FC<ItemSelectDropdownProps> = ({
                             : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
                       }`}
                     >
-                      <div className="flex flex-col pr-2 truncate">
+                      <div className="flex flex-col pr-2 truncate min-w-0">
                         <span className="font-semibold uppercase truncate">{item.name}</span>
-                        {(item.sku || item.hsn) && (
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
-                            {item.sku ? `SKU: ${item.sku} ` : ''}{item.hsn ? `HSN: ${item.hsn}` : ''}
+                        {(itemAlias || item.sku || item.hsn) && (
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 truncate">
+                            {itemAlias && (
+                              <span
+                                className={
+                                  matchedByAlias && searchTerm.trim()
+                                    ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                                    : 'text-slate-500 dark:text-slate-400 font-medium'
+                                }
+                              >
+                                Alias: {itemAlias}
+                              </span>
+                            )}
+                            {(item.sku || item.hsn) && (
+                              <span className="font-mono">
+                                {item.sku ? `SKU: ${item.sku} ` : ''}{item.hsn ? `HSN: ${item.hsn}` : ''}
+                              </span>
+                            )}
                           </span>
                         )}
                       </div>

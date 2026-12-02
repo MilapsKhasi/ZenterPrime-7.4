@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { supabase, isNetworkError } from '../lib/supabase';
+import { supabase, isNetworkError, isEffectivelyOffline, syncUserWorkspaceDataToIndexedDB } from '../lib/supabase';
 import {
   initIndexedDB,
   saveWorkspaceCacheEntries,
   getWorkspaceCacheByUser,
+  upsertToIDB,
   WorkspaceCacheEntry
 } from '../lib/idb';
 import { migrateCustomersToParties } from '../utils/partiesMigration';
@@ -90,16 +91,48 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       const isRealUser = session.user.id !== 'local-user-1';
-      let hadNetworkError = typeof navigator !== 'undefined' && !navigator.onLine;
+      await initIndexedDB();
+
+      let hadNetworkError = isEffectivelyOffline();
+
+      const cacheAuthorizedWorkspaces = (list: Company[], fromOffline: boolean) => {
+        if (!isRealUser || list.length === 0) return;
+        const nowIso = new Date().toISOString();
+        const entries: WorkspaceCacheEntry[] = list.map((c) => ({
+          id: String(c.id),
+          userId: session.user.id,
+          name: c.name,
+          gstin: c.gstin,
+          address: c.address,
+          phone: c.phone,
+          partner_company_id: c.partner_company_id ?? null,
+          created_by: c.created_by,
+          user_id: c.user_id,
+          is_deleted: false,
+          raw: c as any,
+          cachedAt: nowIso,
+          lastSyncedAt: fromOffline ? null : nowIso,
+          tablesCached: []
+        }));
+        saveWorkspaceCacheEntries(entries).catch(() => {});
+        upsertToIDB(
+          'companies',
+          list.map((c) => ({ ...c, is_deleted: false })),
+          'synced',
+          { partialSelect: false }
+        ).catch(() => {});
+      };
 
       // 1. Check profiles table for active_company_id
-      const { data: profile, error: profileErr } = await supabase
+      const profileRes: any = await supabase
         .from('profiles')
         .select('active_company_id')
         .eq('id', session.user.id)
         .maybeSingle();
+      const profile = profileRes?.data;
+      const profileErr = profileRes?.error;
 
-      if (profileErr && isNetworkError(profileErr)) {
+      if ((profileErr && isNetworkError(profileErr)) || profileRes?._fromOfflineCache || isEffectivelyOffline()) {
         hadNetworkError = true;
       }
 
@@ -122,8 +155,10 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
           targetQuery = targetQuery.or(`created_by.eq.${session.user.id},user_id.eq.${session.user.id}`);
         }
 
-        const { data: company, error: targetErr } = await targetQuery.maybeSingle();
-        if (targetErr && isNetworkError(targetErr)) {
+        const targetRes: any = await targetQuery.maybeSingle();
+        const company = targetRes?.data;
+        const targetErr = targetRes?.error;
+        if ((targetErr && isNetworkError(targetErr)) || targetRes?._fromOfflineCache || isEffectivelyOffline()) {
           hadNetworkError = true;
         }
 
@@ -133,6 +168,7 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
             (company.created_by === session.user.id || company.user_id === session.user.id));
 
         if (company && isOwned && (!isRealUser || company.id !== 'local-company-1')) {
+          cacheAuthorizedWorkspaces([company], hadNetworkError);
           setActiveCompany(company);
           saveCompanyToStorage(company);
           return;
@@ -144,8 +180,10 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (isRealUser) {
         query = query.or(`created_by.eq.${session.user.id},user_id.eq.${session.user.id}`);
       }
-      const { data: userCompanies, error: listErr } = await query.order('name');
-      if (listErr && isNetworkError(listErr)) {
+      const listRes: any = await query.order('name');
+      const userCompanies = listRes?.data;
+      const listErr = listRes?.error;
+      if ((listErr && isNetworkError(listErr)) || listRes?._fromOfflineCache || isEffectivelyOffline()) {
         hadNetworkError = true;
       }
 
@@ -155,32 +193,8 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return true;
       });
 
-      await initIndexedDB();
-
-      const cacheAuthorizedWorkspaces = (list: Company[]) => {
-        if (!isRealUser || list.length === 0) return;
-        const nowIso = new Date().toISOString();
-        const entries: WorkspaceCacheEntry[] = list.map((c) => ({
-          id: String(c.id),
-          userId: session.user.id,
-          name: c.name,
-          gstin: c.gstin,
-          address: c.address,
-          phone: c.phone,
-          partner_company_id: c.partner_company_id ?? null,
-          created_by: c.created_by,
-          user_id: c.user_id,
-          is_deleted: false,
-          raw: c as any,
-          cachedAt: nowIso,
-          lastSyncedAt: hadNetworkError ? null : nowIso,
-          tablesCached: []
-        }));
-        saveWorkspaceCacheEntries(entries).catch(() => {});
-      };
-
       if (filtered.length > 0) {
-        cacheAuthorizedWorkspaces(filtered);
+        cacheAuthorizedWorkspaces(filtered, hadNetworkError);
         const firstComp = filtered[0];
         setActiveCompany(firstComp);
         saveCompanyToStorage(firstComp);
@@ -215,6 +229,7 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
             created_by: matchedCached.created_by || session.user.id,
             user_id: matchedCached.user_id || session.user.id
           };
+          upsertToIDB('companies', [{ ...restored, is_deleted: false }]).catch(() => {});
           setActiveCompany(restored);
           saveCompanyToStorage(restored);
           return;
@@ -225,14 +240,16 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const scopedUserId = localStorage.getItem('active_idb_user_id');
         const cachedName = localStorage.getItem('activeCompanyName');
         if (storedId && cachedName && (!isRealUser || (storedId !== 'local-company-1' && scopedUserId === session.user.id))) {
-          setActiveCompany({
+          const restoredFromStorage: Company = {
             id: storedId,
             name: cachedName,
             gstin: localStorage.getItem('activeCompanyGstin') || '',
             address: localStorage.getItem('activeCompanyAddress') || '',
             user_id: session.user.id,
             created_by: session.user.id,
-          });
+          };
+          upsertToIDB('companies', [{ ...restoredFromStorage, is_deleted: false }]).catch(() => {});
+          setActiveCompany(restoredFromStorage);
         }
       } else {
         setActiveCompany(null);
@@ -269,12 +286,45 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
 
-      await supabase
-        .from('profiles')
-        .upsert({ id: session.user.id, active_company_id: company.id });
+      try {
+        await supabase
+          .from('profiles')
+          .upsert({ id: session.user.id, active_company_id: company.id });
+      } catch (profileUpsertErr) {
+        if (!isNetworkError(profileUpsertErr)) {
+          console.warn('Context setCompany profile upsert warning:', profileUpsertErr);
+        }
+      }
+
+      if (session.user.id !== 'local-user-1') {
+        const nowIso = new Date().toISOString();
+        saveWorkspaceCacheEntries([
+          {
+            id: String(company.id),
+            userId: session.user.id,
+            name: company.name,
+            gstin: company.gstin,
+            address: company.address,
+            phone: company.phone,
+            partner_company_id: company.partner_company_id ?? null,
+            created_by: company.created_by || session.user.id,
+            user_id: company.user_id || session.user.id,
+            is_deleted: false,
+            raw: company as any,
+            cachedAt: nowIso,
+            lastSyncedAt: isEffectivelyOffline() ? null : nowIso,
+            tablesCached: []
+          }
+        ]).catch(() => {});
+        upsertToIDB('companies', [{ ...company, is_deleted: false }]).catch(() => {});
+      }
 
       saveCompanyToStorage(company);
       setActiveCompany(company);
+
+      if (session.user.id !== 'local-user-1' && !isEffectivelyOffline()) {
+        syncUserWorkspaceDataToIndexedDB(session.user.id, true).catch(() => {});
+      }
     } catch (err) {
       console.error("Context setCompany error:", err);
     }
@@ -293,6 +343,7 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   useEffect(() => {
     if (!activeCompany?.id || !isDeviceVerified) return;
+    if (isEffectivelyOffline()) return;
 
     const migrationKey = `zenter_migrated_v1_${activeCompany.id}`;
     if (localStorage.getItem(migrationKey) === 'true') {

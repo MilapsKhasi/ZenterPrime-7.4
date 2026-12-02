@@ -88,6 +88,22 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
 
   const visibleItems = items.filter(item => !item.disabled);
 
+  if (visibleItems.length === 0) {
+    return (
+      <div className={`relative inline-block ${className}`} onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          disabled
+          className={`p-1.5 text-slate-300 dark:text-slate-600 rounded-lg cursor-not-allowed opacity-40 ${buttonClassName}`}
+          title="No actions available"
+          aria-label="No actions available"
+        >
+          <MoreVertical className="w-4 h-4" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className={`relative inline-block ${className}`} onClick={(e) => e.stopPropagation()}>
       <button

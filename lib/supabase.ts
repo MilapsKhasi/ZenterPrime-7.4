@@ -6,6 +6,7 @@ import {
   makeLocalKey,
   extractWorkspaceId,
   getRecordEnvelopeSync,
+  getRecordsByTable,
   reconcileRemoteTableSnapshot,
   commitLocalTransactionAtomic,
   putRecordEnvelopes,
@@ -44,6 +45,61 @@ const { url: finalUrl, anonKey: supabaseAnonKey } = resolveSupabaseClientConfig(
 export const SUPABASE_URL = finalUrl;
 export const SUPABASE_ANON_KEY = supabaseAnonKey;
 
+// Short-lived offline circuit breaker so Windows machines where `navigator.onLine` remains `true`
+// without internet do not stall every subsequent query or GoTrueClient's 30s refresh retry loop.
+let networkOfflineUntil = 0;
+const SUPABASE_FETCH_TIMEOUT_MS = 10000;
+const networkOfflineListeners = new Set<() => void>();
+
+export function markNetworkOffline(durationMs = 15000): void {
+  const until = Date.now() + durationMs;
+  if (until > networkOfflineUntil) {
+    networkOfflineUntil = until;
+  }
+  networkOfflineListeners.forEach((fn) => {
+    try { fn(); } catch {}
+  });
+}
+
+export function markNetworkOnline(): void {
+  networkOfflineUntil = 0;
+}
+
+export function isNetworkCircuitOffline(): boolean {
+  return Date.now() < networkOfflineUntil;
+}
+
+export function isEffectivelyOffline(): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return true;
+  }
+  return isNetworkCircuitOffline();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    markNetworkOnline();
+  });
+  window.addEventListener('offline', () => {
+    markNetworkOffline(60000);
+  });
+}
+
+function createOffline503Response(reason = 'Network request failed'): Response {
+  return new Response(
+    JSON.stringify({
+      error: 'Failed to fetch',
+      message: reason,
+      status: 503
+    }),
+    {
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: { 'Content-Type': 'application/json' }
+    }
+  );
+}
+
 export const realSupabase = createClient(finalUrl, supabaseAnonKey, {
   auth: {
     persistSession: true,
@@ -54,33 +110,62 @@ export const realSupabase = createClient(finalUrl, supabaseAnonKey, {
     }
   },
   global: {
-    fetch: async (...args) => {
+    fetch: async (input, init) => {
+      if ((typeof navigator !== 'undefined' && !navigator.onLine) || isNetworkCircuitOffline()) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          markNetworkOffline(15000);
+        }
+        return createOffline503Response('Offline: network circuit breaker active');
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), SUPABASE_FETCH_TIMEOUT_MS);
+
+      const externalSignal = init?.signal;
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+        } else {
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+
       try {
-        return await fetch(...args);
+        const response = await fetch(input, {
+          ...init,
+          signal: controller.signal
+        });
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+          markNetworkOffline(12000);
+        } else if (response.status > 0 && response.status < 500) {
+          markNetworkOnline();
+        }
+        return response;
       } catch (err: any) {
-        console.warn('[Supabase Fetch] Intercepted network error:', err);
-        return new Response(
-          JSON.stringify({
-            error: 'Failed to fetch',
-            message: 'Network request failed',
-            status: 503
-          }),
-          {
-            status: 503,
-            statusText: 'Service Unavailable',
-            headers: { 'Content-Type': 'application/json' }
-          }
+        console.warn('[Supabase Fetch] Intercepted network error:', err?.message || err);
+        markNetworkOffline(15000);
+        return createOffline503Response(
+          err?.name === 'AbortError' ? 'Network request timed out' : 'Network request failed'
         );
+      } finally {
+        clearTimeout(timeoutId);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
+        }
       }
     }
   }
 });
 
-export function isNetworkError(err: any): boolean {
+export function isNetworkError(err: any, httpStatus?: number): boolean {
+  if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504 || httpStatus === 0) {
+    return true;
+  }
   if (!err) return false;
   if (isRefreshTokenError(err)) return false;
 
-  const status = typeof err === 'object' ? (err.status ?? err.statusCode) : undefined;
+  const status = typeof err === 'object' ? (err.status ?? err.statusCode ?? httpStatus) : httpStatus;
   if (status === 400 || status === 401 || status === 403) {
     return false;
   }
@@ -93,12 +178,13 @@ export function isNetworkError(err: any): boolean {
     return true;
   }
 
-  const msg = typeof err === 'string' ? err : (err.message || err.details || err.description || err.error_description || err.toString() || '');
-  const lower = msg.toLowerCase();
+  const msg = typeof err === 'string' ? err : (err.message || err.details || err.description || err.error_description || '');
+  const lower = String(msg).toLowerCase();
   if (
     lower.includes('failed to fetch') ||
     lower.includes('networkerror') ||
     lower.includes('network request failed') ||
+    lower.includes('network request timed out') ||
     lower.includes('fetch failed') ||
     lower.includes('load failed') ||
     lower.includes('cors') ||
@@ -107,12 +193,13 @@ export function isNetworkError(err: any): boolean {
     lower.includes('econnrefused') ||
     lower.includes('enotfound') ||
     lower.includes('err_internet_disconnected') ||
-    lower.includes('err_name_not_resolved')
+    lower.includes('err_name_not_resolved') ||
+    lower.includes('aborted')
   ) {
     return true;
   }
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine && (err.__isAuthError || lower === '{}' || lower === '')) {
+  if (isEffectivelyOffline() && (err.__isAuthError || lower === '{}' || lower === '' || lower === '[object object]')) {
     return true;
   }
 
@@ -286,7 +373,7 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
     !isDeviceVerifiedSession ||
     isSyncingWorkspaces ||
     (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') ||
-    (typeof navigator !== 'undefined' && !navigator.onLine)
+    isEffectivelyOffline()
   ) {
     return;
   }
@@ -432,6 +519,12 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
     lastSyncedUserId = userId;
     lastSyncTimestamp = Date.now();
     console.log(`[IndexedDB Sync] Finished caching ${companyIds.length} workspace(s) for user ${userId}.`);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('workspaceSynced'));
+      window.dispatchEvent(new Event('partiesUpdated'));
+      window.dispatchEvent(new Event('stockUpdated'));
+    }
   } catch (err) {
     console.warn('[IndexedDB Sync] Unexpected error during sync:', err);
   } finally {
@@ -439,16 +532,47 @@ export async function syncUserWorkspaceDataToIndexedDB(userId: string, force = f
   }
 }
 
-function autoCacheOnlineResult(table: string, result: any) {
+function autoCacheOnlineResult(table: string, result: any, isPartialSelect = false) {
   if (!result || result.error || !result.data) return;
   const data = result.data;
   if (Array.isArray(data)) {
     if (data.length > 0) {
-      upsertToIDB(table as IDBStoreName, data);
+      upsertToIDB(table as IDBStoreName, data, undefined, { partialSelect: isPartialSelect }).catch(() => {});
     }
   } else if (typeof data === 'object') {
-    upsertToIDB(table as IDBStoreName, data);
+    upsertToIDB(table as IDBStoreName, data, undefined, { partialSelect: isPartialSelect }).catch(() => {});
   }
+}
+
+const SOFT_DELETE_TABLES = new Set<string>([
+  'companies',
+  'sales_invoices',
+  'purchase_bills',
+  'purchase_orders',
+  'customers',
+  'vendors',
+  'stock_items',
+  'stock_groups',
+  'stock_godowns',
+  'godowns',
+  'cashbook',
+  'cashbooks',
+  'duties_taxes',
+  'delivery_challans',
+  'payment_vouchers'
+]);
+
+function compareOrderedValues(val: any, target: any): number {
+  const numVal = typeof val === 'number' ? val : (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim()) ? Number(val.trim()) : NaN);
+  const numTarget = typeof target === 'number' ? target : (typeof target === 'string' && /^-?\d+(\.\d+)?$/.test(target.trim()) ? Number(target.trim()) : NaN);
+  if (Number.isFinite(numVal) && Number.isFinite(numTarget)) {
+    return numVal - numTarget;
+  }
+  const sVal = String(val);
+  const sTarget = String(target);
+  if (sVal < sTarget) return -1;
+  if (sVal > sTarget) return 1;
+  return 0;
 }
 
 // --- Local Offline-First IndexedDB Query & Mutation Builder ---
@@ -476,13 +600,29 @@ class MockBuilder {
           const items = JSON.parse(raw);
           if (Array.isArray(items) && items.length > 0) {
             idbMemoryCache[this.table] = items;
-            upsertToIDB(this.table as IDBStoreName, items);
+            upsertToIDB(this.table as IDBStoreName, items).catch(() => {});
             return [...items];
           }
         } catch {}
       }
     }
     return [...(idbMemoryCache[this.table] || [])];
+  }
+
+  async getItemsAsync() {
+    await initIndexedDB();
+    const cached = this.getItems();
+    if (cached.length > 0) return cached;
+    // Double-check IndexedDB directly in case memory cache was not yet populated for this table
+    try {
+      const envelopes = await getRecordsByTable(this.table);
+      const rows = envelopes.filter((e) => e.syncState !== 'pending_delete').map((e) => e.data);
+      if (rows.length > 0) {
+        idbMemoryCache[this.table] = rows;
+        return [...rows];
+      }
+    } catch {}
+    return [];
   }
 
   private async commitStandaloneMutation(params: {
@@ -502,10 +642,10 @@ class MockBuilder {
 
     if (isDemoOffline) {
       if (params.keysToDelete && params.keysToDelete.length > 0) {
-        await deleteRecordEnvelopesByKeys(params.keysToDelete);
+        await deleteRecordEnvelopesByKeys(params.keysToDelete, { throwOnError: true });
       }
       if (params.envelopesToPut.length > 0) {
-        await putRecordEnvelopes(params.envelopesToPut);
+        await putRecordEnvelopes(params.envelopesToPut, { throwOnError: true });
       }
       try {
         localStorage.setItem(`local_db_${this.table}`, JSON.stringify(idbMemoryCache[this.table] || []));
@@ -515,10 +655,10 @@ class MockBuilder {
 
     if (params.queueOps.length === 0) {
       if (params.keysToDelete && params.keysToDelete.length > 0) {
-        await deleteRecordEnvelopesByKeys(params.keysToDelete);
+        await deleteRecordEnvelopesByKeys(params.keysToDelete, { throwOnError: true });
       }
       if (params.envelopesToPut.length > 0) {
-        await putRecordEnvelopes(params.envelopesToPut);
+        await putRecordEnvelopes(params.envelopesToPut, { throwOnError: true });
       }
       return;
     }
@@ -591,6 +731,13 @@ class MockBuilder {
       if (value === null || value === undefined) {
         return item[column] === null || item[column] === undefined;
       }
+      // Match PostgreSQL `is_deleted boolean DEFAULT false` semantics: missing/null is_deleted is treated as false
+      if (column === 'is_deleted' && (value === false || value === 'false')) {
+        return item[column] !== true && item[column] !== 'true';
+      }
+      if (column === 'is_deleted' && (value === true || value === 'true')) {
+        return item[column] === true || item[column] === 'true';
+      }
       return String(item[column]) === String(value);
     });
     return this;
@@ -655,7 +802,7 @@ class MockBuilder {
     this.filters.push((item: any) => {
       const val = item[column];
       if (val === null || val === undefined) return false;
-      return String(val) >= String(value);
+      return compareOrderedValues(val, value) >= 0;
     });
     return this;
   }
@@ -664,7 +811,7 @@ class MockBuilder {
     this.filters.push((item: any) => {
       const val = item[column];
       if (val === null || val === undefined) return false;
-      return String(val) <= String(value);
+      return compareOrderedValues(val, value) <= 0;
     });
     return this;
   }
@@ -673,7 +820,7 @@ class MockBuilder {
     this.filters.push((item: any) => {
       const val = item[column];
       if (val === null || val === undefined) return false;
-      return String(val) > String(value);
+      return compareOrderedValues(val, value) > 0;
     });
     return this;
   }
@@ -682,7 +829,7 @@ class MockBuilder {
     this.filters.push((item: any) => {
       const val = item[column];
       if (val === null || val === undefined) return false;
-      return String(val) < String(value);
+      return compareOrderedValues(val, value) < 0;
     });
     return this;
   }
@@ -831,6 +978,7 @@ class MockBuilder {
 
   insert(rows: any | any[]) {
     this.pendingOp = async () => {
+      await initIndexedDB();
       const newRows = Array.isArray(rows) ? rows : [rows];
       const inserted: any[] = [];
       const activeTx = getActiveTransaction();
@@ -845,13 +993,19 @@ class MockBuilder {
         workspaceId?: string;
       }> = [];
 
+      const supportsSoftDelete = SOFT_DELETE_TABLES.has(this.table);
+
       for (const row of newRows) {
         const recordId = row?.id ? String(row.id) : generateUuid();
         const newRow = {
           created_at: nowIso,
+          ...(supportsSoftDelete ? { is_deleted: false } : {}),
           ...row,
           id: recordId
         };
+        if (supportsSoftDelete && (newRow.is_deleted === undefined || newRow.is_deleted === null)) {
+          newRow.is_deleted = false;
+        }
         inserted.push(newRow);
         const wsId = extractWorkspaceId(this.table, newRow);
 
@@ -892,17 +1046,28 @@ class MockBuilder {
       }
 
       if (!activeTx) {
-        await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+        try {
+          await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+        } catch (err: any) {
+          return {
+            data: null,
+            error: {
+              message: err?.message || `Failed to save record in local IndexedDB (${this.table})`,
+              code: 'IDB_WRITE_ERROR'
+            },
+            _fromOfflineCache: true
+          };
+        }
       }
 
-      return { data: inserted, error: null };
+      return { data: inserted, error: null, _fromOfflineCache: true };
     };
     return this;
   }
 
   update(payload: any) {
     this.pendingOp = async () => {
-      const items = this.getItems();
+      const items = await this.getItemsAsync();
       const activeTx = getActiveTransaction();
       const nowIso = new Date().toISOString();
       let updatedCount = 0;
@@ -973,16 +1138,28 @@ class MockBuilder {
       }
 
       if (!activeTx) {
-        await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+        try {
+          await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+        } catch (err: any) {
+          return {
+            data: null,
+            error: {
+              message: err?.message || `Failed to update record in local IndexedDB (${this.table})`,
+              code: 'IDB_WRITE_ERROR'
+            },
+            _fromOfflineCache: true
+          };
+        }
       }
 
-      return { data: updatedItems, error: null, count: updatedCount };
+      return { data: updatedItems, error: null, count: updatedCount, _fromOfflineCache: true };
     };
     return this;
   }
 
   upsert(payload: any) {
     this.pendingOp = async () => {
+      await initIndexedDB();
       const payloads = Array.isArray(payload) ? payload : [payload];
       const upserted: any[] = [];
       const activeTx = getActiveTransaction();
@@ -997,12 +1174,17 @@ class MockBuilder {
         workspaceId?: string;
       }> = [];
 
+      const supportsSoftDelete = SOFT_DELETE_TABLES.has(this.table);
+
       for (const p of payloads) {
         const recordId = p?.id ? String(p.id) : generateUuid();
         const existingEnv = getRecordEnvelopeSync(this.table, recordId);
         const itemToSave = existingEnv
           ? { ...existingEnv.data, ...p, id: recordId }
-          : { created_at: nowIso, ...p, id: recordId };
+          : { created_at: nowIso, ...(supportsSoftDelete ? { is_deleted: false } : {}), ...p, id: recordId };
+        if (supportsSoftDelete && (itemToSave.is_deleted === undefined || itemToSave.is_deleted === null)) {
+          itemToSave.is_deleted = false;
+        }
         upserted.push(itemToSave);
         const wsId = extractWorkspaceId(this.table, itemToSave);
 
@@ -1046,17 +1228,28 @@ class MockBuilder {
       }
 
       if (!activeTx) {
-        await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+        try {
+          await this.commitStandaloneMutation({ envelopesToPut, queueOps });
+        } catch (err: any) {
+          return {
+            data: null,
+            error: {
+              message: err?.message || `Failed to save record in local IndexedDB (${this.table})`,
+              code: 'IDB_WRITE_ERROR'
+            },
+            _fromOfflineCache: true
+          };
+        }
       }
 
-      return { data: upserted, error: null };
+      return { data: upserted, error: null, _fromOfflineCache: true };
     };
     return this;
   }
 
   delete() {
     this.pendingOp = async () => {
-      const items = this.getItems();
+      const items = await this.getItemsAsync();
       const activeTx = getActiveTransaction();
       const nowIso = new Date().toISOString();
       const envelopesToPut: StoredRecordEnvelope[] = [];
@@ -1123,10 +1316,21 @@ class MockBuilder {
       }
 
       if (!activeTx) {
-        await this.commitStandaloneMutation({ envelopesToPut, keysToDelete, queueOps });
+        try {
+          await this.commitStandaloneMutation({ envelopesToPut, keysToDelete, queueOps });
+        } catch (err: any) {
+          return {
+            data: null,
+            error: {
+              message: err?.message || `Failed to delete record in local IndexedDB (${this.table})`,
+              code: 'IDB_WRITE_ERROR'
+            },
+            _fromOfflineCache: true
+          };
+        }
       }
 
-      return { data: null, error: null };
+      return { data: null, error: null, _fromOfflineCache: true };
     };
     return this;
   }
@@ -1138,7 +1342,7 @@ class MockBuilder {
       return await fn();
     }
 
-    let items = this.getItems();
+    let items = await this.getItemsAsync();
     for (const filter of this.filters) {
       items = items.filter(filter);
     }
@@ -1170,7 +1374,7 @@ class MockBuilder {
     } else if (this.limitNum !== null) {
       items = items.slice(0, this.limitNum);
     }
-    return { data: items, error: null, count };
+    return { data: items, error: null, count, _fromOfflineCache: true };
   }
 
   async then(resolve?: any, reject?: any) {
@@ -1188,18 +1392,22 @@ class MockBuilder {
   }
 
   async maybeSingle() {
-    const { data } = await this.execute();
+    const res = await this.execute();
+    if (res?.error) return { data: null, error: res.error, _fromOfflineCache: true };
+    const data = res?.data;
     const arr = Array.isArray(data) ? data : (data ? [data] : []);
-    return { data: arr[0] || null, error: null };
+    return { data: arr[0] || null, error: null, _fromOfflineCache: true };
   }
 
   async single() {
-    const { data } = await this.execute();
+    const res = await this.execute();
+    if (res?.error) return { data: null, error: res.error, _fromOfflineCache: true };
+    const data = res?.data;
     const arr = Array.isArray(data) ? data : (data ? [data] : []);
     if (arr.length === 0) {
-      return { data: null, error: { message: 'Row not found', code: 'PGRST116' } };
+      return { data: null, error: { message: 'Row not found', code: 'PGRST116' }, _fromOfflineCache: true };
     }
-    return { data: arr[0], error: null };
+    return { data: arr[0], error: null, _fromOfflineCache: true };
   }
 }
 
@@ -1395,6 +1603,8 @@ class ResilientQueryBuilder {
   table: string;
   mutationType: 'SELECT' | 'INSERT' | 'UPDATE' | 'UPSERT' | 'DELETE' = 'SELECT';
   mutationPayload: any = null;
+  selectColumns: string | undefined = undefined;
+  isHeadQuery: boolean = false;
 
   constructor(table: string) {
     this.table = table;
@@ -1403,9 +1613,22 @@ class ResilientQueryBuilder {
   }
 
   select(...args: any[]) {
+    if (typeof args[0] === 'string') {
+      this.selectColumns = args[0];
+    }
+    if (args[1]?.head) {
+      this.isHeadQuery = true;
+    }
     if (this.realQb?.select) this.realQb = this.realQb.select(...args);
     this.mockQb.select(...args);
     return this;
+  }
+
+  private isPartialSelect(): boolean {
+    if (!this.selectColumns) return false;
+    const trimmed = this.selectColumns.trim();
+    if (trimmed === '*' || trimmed.includes('*')) return false;
+    return true;
   }
 
   eq(...args: any[]) {
@@ -1540,7 +1763,7 @@ class ResilientQueryBuilder {
     if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
       return true;
     }
-    if (typeof navigator !== 'undefined' && !navigator.onLine && canFallbackToLocalCache(this.table)) {
+    if (isEffectivelyOffline() && canFallbackToLocalCache(this.table)) {
       return true;
     }
     return false;
@@ -1551,7 +1774,9 @@ class ResilientQueryBuilder {
     const activeTx = getActiveTransaction();
 
     if (this.mutationType === 'SELECT') {
-      autoCacheOnlineResult(this.table, res);
+      if (!this.isHeadQuery) {
+        autoCacheOnlineResult(this.table, res, this.isPartialSelect());
+      }
       return;
     }
 
@@ -1671,6 +1896,13 @@ class ResilientQueryBuilder {
       if (this.mutationType !== 'SELECT') markTransactionOffline();
       return await this.mockQb.execute();
     }
+    if (isEffectivelyOffline()) {
+      return {
+        data: null,
+        error: { message: 'Network request failed (offline)', status: 503 },
+        status: 503
+      };
+    }
     try {
       const res = await this.realQb;
       if (res?.error) {
@@ -1678,7 +1910,7 @@ class ResilientQueryBuilder {
           handleRefreshTokenError();
           return res;
         }
-        if (isNetworkError(res.error) && canFallbackToLocalCache(this.table)) {
+        if (isNetworkError(res.error, res.status) && canFallbackToLocalCache(this.table)) {
           await initIndexedDB();
           if (this.mutationType !== 'SELECT') markTransactionOffline();
           return await this.mockQb.execute();
@@ -1725,6 +1957,13 @@ class ResilientQueryBuilder {
       if (this.mutationType !== 'SELECT') markTransactionOffline();
       return await this.mockQb.single();
     }
+    if (isEffectivelyOffline()) {
+      return {
+        data: null,
+        error: { message: 'Network request failed (offline)', status: 503 },
+        status: 503
+      };
+    }
     try {
       const res = await (this.realQb?.single ? this.realQb.single() : this.realQb);
       if (res?.error) {
@@ -1732,7 +1971,7 @@ class ResilientQueryBuilder {
           handleRefreshTokenError();
           return res;
         }
-        if (isNetworkError(res.error) && canFallbackToLocalCache(this.table)) {
+        if (isNetworkError(res.error, res.status) && canFallbackToLocalCache(this.table)) {
           await initIndexedDB();
           if (this.mutationType !== 'SELECT') markTransactionOffline();
           return await this.mockQb.single();
@@ -1763,6 +2002,13 @@ class ResilientQueryBuilder {
       if (this.mutationType !== 'SELECT') markTransactionOffline();
       return await this.mockQb.maybeSingle();
     }
+    if (isEffectivelyOffline()) {
+      return {
+        data: null,
+        error: { message: 'Network request failed (offline)', status: 503 },
+        status: 503
+      };
+    }
     try {
       const res = await (this.realQb?.maybeSingle ? this.realQb.maybeSingle() : this.realQb);
       if (res?.error) {
@@ -1770,7 +2016,7 @@ class ResilientQueryBuilder {
           handleRefreshTokenError();
           return res;
         }
-        if (isNetworkError(res.error) && canFallbackToLocalCache(this.table)) {
+        if (isNetworkError(res.error, res.status) && canFallbackToLocalCache(this.table)) {
           await initIndexedDB();
           if (this.mutationType !== 'SELECT') markTransactionOffline();
           return await this.mockQb.maybeSingle();
@@ -1801,14 +2047,48 @@ const resilientAuth = {
     if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
       return await mockAuth.getSession();
     }
+    if (isEffectivelyOffline()) {
+      const persisted = readPersistedSupabaseSession();
+      if (persisted) {
+        return { data: { session: persisted }, error: null };
+      }
+    }
     try {
-      const res = await realSupabase.auth.getSession();
+      // If a persisted session exists and its token is expired, GoTrueClient's getSession()
+      // triggers _refreshAccessToken() which retries HTTP 503 for up to 30 seconds.
+      // Racing against the offline circuit breaker lets offline startup resolve immediately
+      // on the very first network failure, while online 400/401 responses never trip the breaker.
+      const prePersisted = readPersistedSupabaseSession();
+      const getSessionPromise = realSupabase.auth.getSession();
+      let res: any;
+      if (prePersisted) {
+        let onOfflineTrip: (() => void) | null = null;
+        const offlineTripPromise = new Promise<{ __offlineTripped: true }>((resolve) => {
+          onOfflineTrip = () => resolve({ __offlineTripped: true });
+          networkOfflineListeners.add(onOfflineTrip);
+        });
+        // Prevent unhandled rejection if GoTrueClient's background retry finishes later
+        getSessionPromise.catch(() => {});
+        try {
+          const raced = await Promise.race([getSessionPromise, offlineTripPromise]);
+          if (raced && (raced as any).__offlineTripped) {
+            const latestPersisted = readPersistedSupabaseSession() || prePersisted;
+            return { data: { session: latestPersisted }, error: null };
+          }
+          res = raced;
+        } finally {
+          if (onOfflineTrip) networkOfflineListeners.delete(onOfflineTrip);
+        }
+      } else {
+        res = await getSessionPromise;
+      }
+
       if (res?.error) {
         if (isRefreshTokenError(res.error)) {
           handleRefreshTokenError();
           return { data: { session: null }, error: res.error };
         }
-        if (isNetworkError(res.error)) {
+        if (isNetworkError(res.error) || isEffectivelyOffline()) {
           const persisted = readPersistedSupabaseSession();
           if (persisted) {
             return { data: { session: persisted }, error: null };
@@ -1818,7 +2098,7 @@ const resilientAuth = {
       }
       if (!res?.data?.session) {
         const persisted = readPersistedSupabaseSession();
-        if (persisted && typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (persisted && isEffectivelyOffline()) {
           return { data: { session: persisted }, error: null };
         }
       }
@@ -1835,7 +2115,7 @@ const resilientAuth = {
         handleRefreshTokenError();
         return { data: { session: null }, error: err };
       }
-      if (isNetworkError(err)) {
+      if (isNetworkError(err) || isEffectivelyOffline()) {
         const persisted = readPersistedSupabaseSession();
         if (persisted) {
           return { data: { session: persisted }, error: null };
@@ -1848,6 +2128,13 @@ const resilientAuth = {
     if (typeof window !== 'undefined' && localStorage.getItem('use_offline_mode') === 'true') {
       return await mockAuth.getUser();
     }
+    // Offline fast-path: return the verified persisted session user without a doomed network roundtrip
+    if (isEffectivelyOffline()) {
+      const persisted = readPersistedSupabaseSession();
+      if (persisted?.user) {
+        return { data: { user: persisted.user }, error: null };
+      }
+    }
     try {
       const res = await realSupabase.auth.getUser();
       if (res?.error) {
@@ -1855,7 +2142,7 @@ const resilientAuth = {
           handleRefreshTokenError();
           return { data: { user: null }, error: res.error };
         }
-        if (isNetworkError(res.error)) {
+        if (isNetworkError(res.error) || isEffectivelyOffline()) {
           const { data: sessionData } = await resilientAuth.getSession();
           if (sessionData?.session?.user) {
             return { data: { user: sessionData.session.user }, error: null };
@@ -1876,7 +2163,7 @@ const resilientAuth = {
         handleRefreshTokenError();
         return { data: { user: null }, error: err };
       }
-      if (isNetworkError(err)) {
+      if (isNetworkError(err) || isEffectivelyOffline()) {
         const { data: sessionData } = await resilientAuth.getSession();
         if (sessionData?.session?.user) {
           return { data: { user: sessionData.session.user }, error: null };

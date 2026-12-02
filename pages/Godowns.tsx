@@ -122,7 +122,8 @@ export const Godowns = () => {
     const cid = getActiveCompanyId();
 
     try {
-      await supabase.from('stock_godowns').update({ is_deleted: true }).eq('id', item.id);
+      const { error } = await supabase.from('stock_godowns').update({ is_deleted: true }).eq('id', item.id);
+      if (error) throw error;
     } catch (e) {
       const local = JSON.parse(localStorage.getItem(`stock_godowns_${cid}`) || '[]');
       const updated = local.map((g: any) => g.id === item.id ? { ...g, is_deleted: true } : g);

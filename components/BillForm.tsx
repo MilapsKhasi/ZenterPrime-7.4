@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Trash2, Loader2, ChevronDown, UserPlus, UserRoundPen, Undo2, Redo2, ToggleLeft, ToggleRight, FileText, Lock, Building2, Handshake, Printer } from 'lucide-react';
-import { getActiveCompanyId, formatDate, parseDateFromInput, safeSupabaseSave, getSelectedLedgerIds, syncTransactionToCashbook, ensureStockItems, ensureParty, normalizeBill, getAppSettings, formatCurrency, toDisplayValue, READONLY_LEDGERS, fetchStockItemsWithBalance, getEffectiveCompanyInfo } from '../utils/helpers';
+import { getActiveCompanyId, formatDate, parseDateFromInput, safeSupabaseSave, getSelectedLedgerIds, syncTransactionToCashbook, ensureStockItems, ensureParty, normalizeBill, getAppSettings, formatCurrency, toDisplayValue, READONLY_LEDGERS, fetchStockItemsWithBalance, getEffectiveCompanyInfo, isRejectedRecord, getLinkedPaymentStatus } from '../utils/helpers';
 import { supabase, getAuthUser } from '../lib/supabase';
 import { runAccountingTransaction } from '../lib/offlineTransaction';
 import Modal from './Modal';
@@ -12,16 +12,20 @@ import PaymentModal from './PaymentModal';
 import { recordActivity } from '../utils/activityTracker';
 import { InvoicePrintModal } from './InvoicePrintModal';
 import { getDraft, saveDraft, clearDraft } from '../utils/draftManager';
+import { saveStockItemRecord } from '../utils/itemAlias';
+import { useCompany } from '../context/CompanyContext';
 
 interface BillFormProps {
   initialData?: any;
   onSubmit: (bill: any, shouldPrint?: boolean, isSaveAndNew?: boolean) => void;
   onCancel: () => void;
   focusQtyField?: boolean;
+  focusBillNumberField?: boolean;
 }
 
-const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, focusQtyField }) => {
-  const cid = getActiveCompanyId();
+const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, focusQtyField, focusBillNumberField }) => {
+  const { activeCompany } = useCompany();
+  const cid = activeCompany?.id || getActiveCompanyId();
   const appSettings = getAppSettings();
   const effectiveCompany = getEffectiveCompanyInfo();
   const canUseGst = effectiveCompany.canUseGst;
@@ -33,10 +37,12 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
     vendor_id: null,
     vendor_name: '', 
     bill_number: '', 
+    po_number: '',
+    purchase_order_id: null,
     date: today, 
     displayDate: formatDate(today), 
     gst_type: appSettings.gstType === 'IGST' ? 'Inter-State' : 'Intra-State',
-    items: [{ id: Date.now().toString(), item_id: null, itemId: null, itemName: '', hsnCode: '', qty: '', rate: '', discount: 0, discount_type: 'Percentage', tax_rate: 0, taxableAmount: 0, itemTotal: 0 }],
+    items: [{ id: Date.now().toString(), item_id: null, itemId: null, itemName: '', alias: '', hsnCode: '', qty: '', rate: '', discount: 0, discount_type: 'Percentage', tax_rate: 0, taxableAmount: 0, itemTotal: 0 }],
     total_without_gst: 0, 
     total_gst: 0, 
     duties_and_taxes: [], 
@@ -55,19 +61,20 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
   const [isSaveAndNew, setIsSaveAndNew] = useState(false);
   const [isDraftRestored, setIsDraftRestored] = useState(false);
 
-  const draftKey = `bill_${cid}_${initialData?.id || 'new'}`;
+  const isFromPurchaseOrder = Boolean(initialData?.purchase_order_id || (!initialData?.id && initialData?.po_number));
+  const draftKey = `bill_${cid}_${initialData?.id || (initialData?.purchase_order_id ? `po_${initialData.purchase_order_id}` : 'new')}`;
 
-  // Auto-save draft on form changes
+  // Auto-save draft on form changes (skip auto-drafting when converting from a PO so PO prefill always stays fresh)
   useEffect(() => {
-    if (!cid) return;
+    if (!cid || isFromPurchaseOrder) return;
     const isMeaningful = formData.vendor_name?.trim() || 
       formData.bill_number?.trim() ||
-      formData.items?.some((it: any) => it.itemName?.trim() || it.qty || it.rate) || 
+      formData.items?.some((it: any) => it.itemName?.trim() || it.alias?.trim() || it.qty || it.rate) || 
       formData.description?.trim();
     if (isMeaningful) {
       saveDraft(draftKey, formData);
     }
-  }, [formData, draftKey, cid]);
+  }, [formData, draftKey, cid, isFromPurchaseOrder]);
 
   const updateFormData = useCallback((next: any, skipHistory = false) => {
     if (!skipHistory) {
@@ -131,10 +138,19 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [undo, redo, vendorModal.isOpen, itemModal.isOpen]);
 
-  // Auto focus & select first field or qty field on mount
+  // Auto focus & select bill number, qty field, or first field on mount
   useEffect(() => {
     const timer = setTimeout(() => {
       if (formRef.current) {
+        if (focusBillNumberField) {
+          const billNoInp = formRef.current.querySelector<HTMLInputElement>('[data-focus="bill-number-input"]');
+          if (billNoInp) {
+            billNoInp.focus();
+            billNoInp.select();
+            return;
+          }
+        }
+
         if (focusQtyField) {
           const qtyInp = formRef.current.querySelector<HTMLInputElement>('[data-focus="qty-input"]');
           if (qtyInp) {
@@ -162,7 +178,7 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [focusQtyField]);
+  }, [focusQtyField, focusBillNumberField]);
 
   const parseNumber = (val: string) => {
     if (!val) return 0;
@@ -296,7 +312,7 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
     return { ...state, total_without_gst: parseFloat(taxable.toFixed(2)), total_gst: parseFloat(gst.toFixed(2)), duties_and_taxes: updatedDuties, round_off: ro, grand_total: rounded };
   };
 
-  const loadDependencies = async () => {
+  const refreshMasterLists = useCallback(async () => {
     if (!cid) return;
     const { data: vendorData } = await supabase.from('vendors').select('*').eq('company_id', cid).eq('is_deleted', false).order('name');
     const { data: legacyCustomers } = await supabase.from('customers').select('*').eq('company_id', cid).eq('is_deleted', false).order('name');
@@ -320,6 +336,12 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
     const stockData = await fetchStockItemsWithBalance(cid);
     setVendors(purchaseParties);
     setStockItems(stockData || []);
+    return stockData || [];
+  }, [cid]);
+
+  const loadDependencies = async () => {
+    if (!cid) return;
+    const loadedStockItems = await refreshMasterLists();
     
     const { data: allDuties } = await supabase.from('duties_taxes').select('*').eq('company_id', cid).eq('is_deleted', false);
     const selectedIds = getSelectedLedgerIds();
@@ -338,9 +360,12 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
       .filter((d: any) => isApplicableToPurchase(d))
       .filter((d: any) => d.is_default || selectedIds.includes(d.id));
 
-    const savedDraft = getDraft(draftKey);
+    const savedDraft = isFromPurchaseOrder ? null : getDraft(draftKey);
     if (savedDraft) {
-      setFormData(savedDraft);
+      const pDetails = savedDraft.payment_details;
+      const pArr = Array.isArray(pDetails) ? pDetails : (pDetails ? [pDetails] : []);
+      const directPaid = pArr.reduce((sum: number, p: any) => sum + (Number(p?.payment_amount) || 0), 0);
+      setFormData(!initialData?.id && directPaid <= 0 ? { ...savedDraft, status: 'Pending' } : savedDraft);
       setIsDraftRestored(true);
     } else if (!initialData) {
       setFormData((prev: any) => {
@@ -350,9 +375,23 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
     } else {
         const normalized = normalizeBill(initialData);
         normalized.items_raw?.duties_and_taxes?.forEach((d:any) => { if(d.amount !== 0) manualOverrides.current.add(d.id); });
-        
-        const hasGstInSavedItems = normalized.items?.some((it: any) => parseFloat(it.tax_rate) > 0) || normalized.total_gst > 0;
-        const isGst = canUseGst && appSettings.gstEnabled && (hasGstInSavedItems || normalized.total_gst > 0);
+
+        // For Purchase Orders converted to Purchase Bill, hydrate default stock tax_rate if not specified
+        const enrichedItems = (normalized.items || []).map((it: any) => {
+          if (isFromPurchaseOrder && (!it.tax_rate || Number(it.tax_rate) === 0)) {
+            const matchedStock = (loadedStockItems || []).find((s: any) =>
+              (it.item_id && String(s.id) === String(it.item_id)) ||
+              (it.itemName && s.name?.trim().toUpperCase() === it.itemName.trim().toUpperCase())
+            );
+            if (matchedStock && Number(matchedStock.tax_rate) > 0) {
+              return { ...it, tax_rate: Number(matchedStock.tax_rate), tax: Number(matchedStock.tax_rate) };
+            }
+          }
+          return it;
+        });
+
+        const hasGstInSavedItems = enrichedItems.some((it: any) => parseFloat(it.tax_rate) > 0) || normalized.total_gst > 0;
+        const isGst = canUseGst && appSettings.gstEnabled && (hasGstInSavedItems || normalized.total_gst > 0 || isFromPurchaseOrder);
         setIsGstEnabled(isGst);
 
         // Map old or saved gst_type if they are in older formats like 'CGST - SGST' or 'IGST' to the new 'Intra-State' / 'Inter-State' modes
@@ -363,17 +402,37 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
 
         setFormData(recalculate({ 
           ...getInitialState(), 
-          ...normalized, 
+          ...normalized,
+          items: enrichedItems.length > 0 ? enrichedItems : getInitialState().items,
+          po_number: initialData?.po_number || normalized.po_number || '',
+          purchase_order_id: initialData?.purchase_order_id || normalized.purchase_order_id || null,
           description: normalized.description || '', 
           displayDate: formatDate(normalized.date), 
           gst_type: savedGstType,
-          duties_and_taxes: (normalized.items_raw?.duties_and_taxes || []),
+          duties_and_taxes: initialData?.id
+            ? (normalized.items_raw?.duties_and_taxes || [])
+            : activeDuties.map((d: any) => ({ ...d, amount: 0 })),
           payment_details: normalized.items_raw?.payment_details || null
         }, undefined, undefined, undefined, isGst));
     }
   };
 
   useEffect(() => { loadDependencies(); }, [initialData, cid]);
+
+  useEffect(() => {
+    if (!cid) return;
+    const handleRefresh = () => {
+      refreshMasterLists().catch(() => {});
+    };
+    window.addEventListener('partiesUpdated', handleRefresh);
+    window.addEventListener('stockUpdated', handleRefresh);
+    window.addEventListener('workspaceSynced', handleRefresh);
+    return () => {
+      window.removeEventListener('partiesUpdated', handleRefresh);
+      window.removeEventListener('stockUpdated', handleRefresh);
+      window.removeEventListener('workspaceSynced', handleRefresh);
+    };
+  }, [cid, refreshMasterLists]);
 
   const selectStockItemForBillRow = (idx: number, selected: any) => {
     const newItems = [...formData.items];
@@ -385,12 +444,14 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
       }
     }
 
+    const hadExistingItem = Boolean(newItems[idx]?.item_id || newItems[idx]?.itemName);
     newItems[idx] = {
       ...newItems[idx],
       item_id: selected.id,
       itemId: selected.id,
       stock_item_id: selected.id,
       itemName: selected.name || '',
+      alias: selected.alias ? String(selected.alias) : (hadExistingItem ? '' : (newItems[idx]?.alias || '')),
       hsnCode: selected.hsn || '',
       rate: purchaseRate,
       tax_rate: selected.tax_rate || 0
@@ -403,33 +464,13 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
       const user = await getAuthUser();
       if (user) recordActivity(user.id, user.email || '');
 
-      let insertedItem: any;
-      if (itemModal.initialData?.id) {
-        let res = await supabase.from('stock_items').update({ ...itemData }).eq('id', itemModal.initialData.id).select();
-        if (res.error && (res.error.message?.includes('selling_price') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
-          const { selling_price, ...cleanData } = itemData;
-          res = await supabase.from('stock_items').update(cleanData).eq('id', itemModal.initialData.id).select();
-        }
-        insertedItem = (res.data && res.data[0]) ? res.data[0] : { ...itemData, id: itemModal.initialData.id };
-      } else {
-        const storageData = { ...itemData, company_id: cid, is_deleted: false };
-        let res = await supabase.from('stock_items').insert([storageData]).select();
-        if (res.error && (res.error.message?.includes('selling_price') || res.error.code === 'PGRST204' || res.error.code === '42703')) {
-          const { selling_price, ...cleanData } = storageData;
-          res = await supabase.from('stock_items').insert([cleanData]).select();
-        }
-
-        insertedItem = (res.data && res.data[0]) ? res.data[0] : null;
-        if (!insertedItem) {
-          const { data: fetchRes } = await supabase.from('stock_items')
-            .select('*')
-            .eq('company_id', cid)
-            .eq('name', itemData.name)
-            .eq('is_deleted', false)
-            .maybeSingle();
-          insertedItem = fetchRes || itemData;
-        }
-      }
+      const res = await saveStockItemRecord({
+        companyId: cid,
+        itemData,
+        editingId: itemModal.initialData?.id || null
+      });
+      if (res.error) throw res.error;
+      const insertedItem = res.data;
 
       window.dispatchEvent(new Event('stockUpdated'));
       const stockData = await fetchStockItemsWithBalance(cid);
@@ -461,6 +502,9 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
+    if (isRejectedRecord(initialData)) {
+      return alert('This purchase bill is Rejected and cannot be edited.');
+    }
     if (!formData.vendor_name || !formData.bill_number) return alert("Required: Vendor and Bill No");
     if (!canUseGst && (isGstEnabled || formData.total_gst > 0)) {
       alert("Notice: As an Unregistered (URD) firm without a registered partner, you cannot enter purchase bills enabled with GST. Please partner with a registered firm in Settings or enter a GSTIN.");
@@ -492,6 +536,58 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
         };
       });
 
+      const pArr = Array.isArray(formData.payment_details)
+        ? formData.payment_details
+        : (formData.payment_details ? [formData.payment_details] : []);
+      const directPaid = pArr.reduce((sum: number, p: any) => sum + (Number(p?.payment_amount) || 0), 0);
+      const grandTotalVal = Number(formData.grand_total || 0);
+
+      let resolvedStatus: string = (directPaid > 0 && grandTotalVal > 0 && directPaid >= grandTotalVal - 0.01)
+        ? 'Paid'
+        : 'Pending';
+
+      const itemsMeta = {
+          party_id: resolvedPartyId,
+          vendor_id: resolvedPartyId,
+          po_number: (formData.po_number || '').trim().toUpperCase(),
+          purchase_order_id: formData.purchase_order_id || null,
+          line_items: normalizedLineItems,
+          duties_and_taxes: formData.duties_and_taxes,
+          gst_type: formData.gst_type,
+          payment_details: formData.payment_details,
+          partner_company: effectiveCompany.partnerCompany
+      };
+
+      if (initialData?.id) {
+        try {
+          const { data: allPurchaseRows } = await supabase
+            .from('purchase_bills')
+            .select('*')
+            .eq('company_id', cid)
+            .eq('is_deleted', false);
+          const activeVouchers = (allPurchaseRows || [])
+            .map((row: any) => {
+              const norm = normalizeBill(row);
+              return norm ? { ...norm, type: 'Purchase' } : null;
+            })
+            .filter((row: any) => row && !isRejectedRecord(row) && row.items_raw?.is_payment_voucher === true);
+          resolvedStatus = getLinkedPaymentStatus(
+            {
+              id: initialData.id,
+              type: 'Purchase',
+              vendor_name: trimmedVendorName,
+              bill_number: formData.bill_number,
+              grand_total: grandTotalVal,
+              items: itemsMeta,
+              items_raw: itemsMeta
+            },
+            activeVouchers
+          ).status;
+        } catch {
+          // Keep direct-payment resolved status if offline
+        }
+      }
+
       const payload: any = {
           party_id: resolvedPartyId,
           vendor_id: resolvedPartyId,
@@ -501,42 +597,37 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
           total_without_gst: formData.total_without_gst,
           total_gst: formData.total_gst,
           grand_total: formData.grand_total,
-          status: formData.status,
+          status: resolvedStatus,
           is_deleted: false,
           description: formData.description,
           round_off: formData.round_off,
-          items: {
-              party_id: resolvedPartyId,
-              vendor_id: resolvedPartyId,
-              line_items: normalizedLineItems,
-              duties_and_taxes: formData.duties_and_taxes,
-              gst_type: formData.gst_type,
-              payment_details: formData.payment_details,
-              partner_company: effectiveCompany.partnerCompany
-          }
+          items: itemsMeta
       };
       
-      await runAccountingTransaction(
+      const savedRes = await runAccountingTransaction(
         {
           operationType: initialData?.id ? 'purchase_bill_update' : 'purchase_bill_create',
           workspaceId: cid,
           userId: user?.id
         },
         async () => {
-          const savedRes = await safeSupabaseSave('purchase_bills', payload, initialData?.id);
+          const res = await safeSupabaseSave('purchase_bills', payload, initialData?.id);
           await ensureStockItems(normalizedLineItems, cid);
           await ensureParty(trimmedVendorName, 'vendor', cid, resolvedPartyId || undefined);
-          if (payload.status === 'Paid' && savedRes.data) {
-            await syncTransactionToCashbook(savedRes.data[0]);
+          if (directPaid > 0 && payload.status === 'Paid' && res.data) {
+            await syncTransactionToCashbook(res.data[0]);
           }
-          return savedRes;
+          return res;
         }
       );
       clearDraft(draftKey);
       setIsDraftRestored(false);
       window.dispatchEvent(new Event('appSettingsChanged'));
+      window.dispatchEvent(new Event('partiesUpdated'));
+      window.dispatchEvent(new Event('stockUpdated'));
       const shouldPrint = shouldPrintRef.current;
-      onSubmit(payload, shouldPrint, isSaveAndNew);
+      const finalBill = (savedRes?.data && savedRes.data[0]) ? savedRes.data[0] : payload;
+      onSubmit(finalBill, shouldPrint, isSaveAndNew);
       if (isSaveAndNew) {
         setFormData(getInitialState());
         setIsGstEnabled(canUseGst && appSettings.gstEnabled);
@@ -562,7 +653,7 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
   return (
     <div className="bg-white dark:bg-slate-900 w-full flex flex-col">
       <Modal isOpen={vendorModal.isOpen} onClose={() => setVendorModal({ ...vendorModal, isOpen: false })} title="Party Master" maxWidth="max-w-5xl">
-        <PartyForm defaultType="vendor" initialData={vendorModal.initialData} prefilledName={vendorModal.prefilledName} onSubmit={(v) => { setVendorModal({ ...vendorModal, isOpen: false }); loadDependencies(); }} onCancel={() => setVendorModal({ ...vendorModal, isOpen: false })} />
+        <PartyForm defaultType="vendor" initialData={vendorModal.initialData} prefilledName={vendorModal.prefilledName} onSubmit={(v) => { setVendorModal({ ...vendorModal, isOpen: false }); refreshMasterLists(); }} onCancel={() => setVendorModal({ ...vendorModal, isOpen: false })} />
       </Modal>
 
       <Modal isOpen={itemModal.isOpen} onClose={() => setItemModal({ isOpen: false, rowIdx: null })} title={itemModal.initialData ? "Edit Stock Item" : "Create New Item"} maxWidth="max-w-5xl">
@@ -576,7 +667,9 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
           if (!formData.payment_details || formData.payment_details.length === 0) setFormData({ ...formData, status: 'Pending' });
         }} 
         onSubmit={(payments) => {
-          setFormData({ ...formData, payment_details: payments, status: 'Paid' });
+          const paidSum = (Array.isArray(payments) ? payments : []).reduce((s: number, p: any) => s + (Number(p?.payment_amount) || 0), 0);
+          const isFullyPaid = Number(formData.grand_total || 0) > 0 && paidSum >= Number(formData.grand_total || 0) - 0.01;
+          setFormData({ ...formData, payment_details: payments, status: isFullyPaid ? 'Paid' : 'Pending' });
           setShowPaymentModal(false);
         }}
         billNumber={formData.bill_number || 'New'}
@@ -655,8 +748,10 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Voucher Number</label>
             <input 
               required 
+              data-focus="bill-number-input"
               value={toDisplayValue(formData.bill_number)} 
               onChange={e => updateFormData({...formData, bill_number: e.target.value})} 
+              placeholder={focusBillNumberField ? 'Enter purchase bill number' : undefined}
               className="w-full h-10 px-3 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none text-xs uppercase font-medium focus:border-primary" 
             />
           </div>
@@ -705,12 +800,34 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
           </div>
         </div>
 
+        {(formData.po_number || formData.purchase_order_id) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Purchase Order Reference</label>
+              <input 
+                type="text"
+                value={toDisplayValue(formData.po_number)} 
+                onChange={e => updateFormData({...formData, po_number: e.target.value.toUpperCase()})} 
+                placeholder="#PO-001"
+                className="w-full h-10 px-3 border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-white outline-none text-xs uppercase font-semibold focus:border-primary" 
+              />
+            </div>
+          </div>
+        )}
+
         {/* Item Details Section */}
         <div className="border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-900">
           <table className="w-full text-xs border-collapse">
             <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold">
               <tr>
-                <th className="p-3 text-left border-r border-slate-200 dark:border-slate-700 min-w-[220px]">Particulars</th>
+                <th className="p-0 text-left border-r border-slate-200 dark:border-slate-700 min-w-[260px] sm:min-w-[380px]">
+                  <div className="flex items-center">
+                    <span className="p-3 flex-1 sm:min-w-[220px]">Particulars</span>
+                    <span className="hidden sm:block p-3 w-[160px] shrink-0 border-l border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
+                      Alias
+                    </span>
+                  </div>
+                </th>
                 <th className="p-3 text-left w-24 border-r border-slate-200 dark:border-slate-700">HSN Code</th>
                 <th className="p-3 text-right w-32 border-r border-slate-200 dark:border-slate-700">Rate</th>
                 <th className="p-3 text-center w-24 border-r border-slate-200 dark:border-slate-700">Quantity</th>
@@ -729,9 +846,12 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
 
                 return (
                   <tr key={it.id}>
-                    <td className="p-0 border-r border-slate-100 dark:border-slate-800 min-w-[220px]">
+                    <td className="p-0 border-r border-slate-100 dark:border-slate-800 min-w-[260px] sm:min-w-[380px]">
                       <ItemSelectDropdown
                         value={it.itemName}
+                        itemId={it.item_id || it.itemId}
+                        aliasValue={it.alias || ''}
+                        onAliasChange={(val) => updateItemRow(idx, 'alias', val)}
                         stockItems={stockItems}
                         onSelect={(selectedItem) => selectStockItemForBillRow(idx, selectedItem)}
                         onAddNewItem={() => setItemModal({ isOpen: true, rowIdx: idx, initialData: null })}
@@ -817,7 +937,7 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
           </table>
           <button 
             type="button" 
-            onClick={() => updateFormData(recalculate({...formData, items: [...formData.items, { id: Date.now().toString(), itemName: '', hsnCode: '', qty: '', rate: '', discount: 0, discount_type: 'Percentage', tax_rate: 0, taxableAmount: 0, itemTotal: 0 }]}))} 
+            onClick={() => updateFormData(recalculate({...formData, items: [...formData.items, { id: Date.now().toString(), item_id: null, itemId: null, itemName: '', alias: '', hsnCode: '', qty: '', rate: '', discount: 0, discount_type: 'Percentage', tax_rate: 0, taxableAmount: 0, itemTotal: 0 }]}))} 
             className="w-full py-2.5 bg-slate-50 dark:bg-slate-800/50 text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider hover:bg-slate-100 dark:hover:bg-slate-800 border-t border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
           >
             + Add New Row
@@ -905,7 +1025,7 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
             className="h-10 px-5 bg-primary text-white hover:bg-primary-dark text-sm font-medium transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             {loading && !shouldPrintRef.current && !isSaveAndNew && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>{initialData ? 'Update Bill' : 'Save'}</span>
+            <span>{initialData?.id ? 'Update Bill' : 'Save'}</span>
           </button>
           <button 
             type="submit" 
@@ -924,7 +1044,7 @@ const BillForm: React.FC<BillFormProps> = ({ initialData, onSubmit, onCancel, fo
           >
             {loading && shouldPrintRef.current && <Loader2 className="w-4 h-4 animate-spin" />}
             <Printer className="w-4 h-4" />
-            <span>{initialData ? 'Update & Print' : 'Save & Print'}</span>
+            <span>{initialData?.id ? 'Update & Print' : 'Save & Print'}</span>
           </button>
         </div>
       </form>

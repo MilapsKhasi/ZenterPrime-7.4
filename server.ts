@@ -9,6 +9,12 @@ import {
   handleListDevices,
   handleRevokeDevice
 } from './server/deviceApiHandlers.js';
+import {
+  handleLicenseStatus,
+  handleLicenseActivate,
+  handleBeaconHeartbeat,
+  handleBeaconTransfer
+} from './server/licenseApiHandlers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +46,26 @@ app.all('/api/auth/device/list', (req: Request, res: Response) => {
 
 app.all('/api/auth/device/revoke', (req: Request, res: Response) => {
   void handleRevokeDevice(req, res);
+});
+
+/* ========================================================================== */
+/* Account-Based Licensing & License Beacon API Routes                        */
+/* ========================================================================== */
+
+app.all('/api/license/status', (req: Request, res: Response) => {
+  void handleLicenseStatus(req, res);
+});
+
+app.all('/api/license/activate', (req: Request, res: Response) => {
+  void handleLicenseActivate(req, res);
+});
+
+app.all('/api/license/beacon/heartbeat', (req: Request, res: Response) => {
+  void handleBeaconHeartbeat(req, res);
+});
+
+app.all('/api/license/beacon/transfer', (req: Request, res: Response) => {
+  void handleBeaconTransfer(req, res);
 });
 
 /* ========================================================================== */

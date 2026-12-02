@@ -162,6 +162,23 @@ export interface SessionMetadataRecord {
   updatedAt: string;
 }
 
+export const WORKSPACE_SCOPED_TABLES = new Set<string>([
+  'sales_invoices',
+  'purchase_bills',
+  'purchase_orders',
+  'customers',
+  'vendors',
+  'stock_items',
+  'stock_groups',
+  'stock_godowns',
+  'godowns',
+  'cashbook',
+  'cashbooks',
+  'duties_taxes',
+  'delivery_challans',
+  'payment_vouchers'
+]);
+
 // In-memory cache for ultra-fast synchronous queries by MockBuilder
 export const idbMemoryCache: Record<string, any[]> = {};
 // Secondary in-memory envelope map (`${table}::${id}` -> StoredRecordEnvelope)
@@ -173,6 +190,52 @@ let initPromise: Promise<Record<string, any[]>> | null = null;
 let needsLegacyV4Migration = false;
 
 const GLOBAL_WORKSPACE_ID = '__global__';
+
+export function isIndexedDBReady(): boolean {
+  return isInitialized;
+}
+
+/**
+ * Safely deep-clones payloads for IndexedDB structured clone storage so functions,
+ * symbols, circular refs, or exotic objects never trigger DataCloneError aborts.
+ */
+export function cloneSafeForIDB<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || value === undefined) return value;
+  const t = typeof value;
+  if (t === 'string' || t === 'number' || t === 'boolean') return value;
+  if (t === 'bigint') return Number(value) as unknown as T;
+  if (t === 'function' || t === 'symbol') return undefined as unknown as T;
+  if (value instanceof Date) return value.toISOString() as unknown as T;
+
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return [] as unknown as T;
+    seen.add(value);
+    const out: any[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const cloned = cloneSafeForIDB(value[i], seen);
+      out.push(cloned === undefined ? null : cloned);
+    }
+    return out as unknown as T;
+  }
+
+  if (t === 'object') {
+    const obj = value as unknown as Record<string, any>;
+    if (seen.has(obj)) return {} as unknown as T;
+    seen.add(obj);
+    const out: Record<string, any> = {};
+    for (const key of Object.keys(obj)) {
+      const val = obj[key];
+      if (typeof val === 'function' || typeof val === 'symbol') continue;
+      const cloned = cloneSafeForIDB(val, seen);
+      if (cloned !== undefined) {
+        out[key] = cloned;
+      }
+    }
+    return out as unknown as T;
+  }
+
+  return value;
+}
 
 export function makeLocalKey(table: string, id: string): string {
   return `${table}::${String(id)}`;
@@ -389,12 +452,38 @@ function openDB(): Promise<IDBDatabase> {
       }
     };
 
+    let settled = false;
+    let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearBlockedTimer = () => {
+      if (blockedTimer !== null) {
+        clearTimeout(blockedTimer);
+        blockedTimer = null;
+      }
+    };
+
     request.onblocked = () => {
-      console.warn('[IndexedDB] Upgrade blocked by another open window; retrying gracefully.');
+      console.warn('[IndexedDB] Upgrade blocked by another open window; waiting briefly before retry.');
+      if (blockedTimer === null) {
+        blockedTimer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resetDbPromise();
+            reject(new Error('IndexedDB open blocked by another connection'));
+          }
+        }, 5000);
+      }
     };
 
     request.onsuccess = (event) => {
+      clearBlockedTimer();
       const db = (event.target as IDBOpenDBRequest).result;
+      if (settled) {
+        try {
+          db.close();
+        } catch {}
+        return;
+      }
+      settled = true;
       db.onversionchange = () => {
         try {
           db.close();
@@ -408,6 +497,9 @@ function openDB(): Promise<IDBDatabase> {
     };
 
     request.onerror = (event) => {
+      clearBlockedTimer();
+      if (settled) return;
+      settled = true;
       const err = (event.target as IDBOpenDBRequest).error;
       console.error('[IndexedDB] Failed to open database:', err);
       resetDbPromise();
@@ -604,12 +696,52 @@ export async function initIndexedDB(): Promise<Record<string, any[]>> {
         req.onerror = () => reject(req.error);
       });
 
-      idbRecordEnvelopeCache.clear();
+      // Purge any legacy ghost envelopes created by prior partial selects (rows in workspace-scoped
+      // tables that were cached without a company_id and have no pending local changes).
+      const corruptedGhostKeys: string[] = [];
+
+      // Merge rather than clear() so any concurrent local write that raced with startup hydration is preserved.
       for (const env of allEnvelopes) {
-        if (env && env.localKey) {
+        if (!env || !env.localKey) continue;
+        if (
+          WORKSPACE_SCOPED_TABLES.has(env.table) &&
+          env.syncState === 'synced' &&
+          env.workspaceId === GLOBAL_WORKSPACE_ID &&
+          !env.data?.company_id
+        ) {
+          corruptedGhostKeys.push(env.localKey);
+          continue;
+        }
+
+        const inMem = idbRecordEnvelopeCache.get(env.localKey);
+        if (!inMem) {
+          idbRecordEnvelopeCache.set(env.localKey, env);
+        } else if (inMem.syncState === 'synced' && env.syncState !== 'synced') {
+          idbRecordEnvelopeCache.set(env.localKey, env);
+        } else if (
+          inMem.syncState === env.syncState &&
+          env.localModifiedAt &&
+          (!inMem.localModifiedAt || env.localModifiedAt > inMem.localModifiedAt)
+        ) {
           idbRecordEnvelopeCache.set(env.localKey, env);
         }
       }
+
+      if (corruptedGhostKeys.length > 0) {
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction('records', 'readwrite');
+            const store = tx.objectStore('records');
+            corruptedGhostKeys.forEach((k) => store.delete(k));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+          console.log(`[IndexedDB] Cleaned up ${corruptedGhostKeys.length} legacy incomplete cache row(s).`);
+        } catch (cleanErr) {
+          console.warn('[IndexedDB] Ghost cleanup warning:', cleanErr);
+        }
+      }
+
       rebuildAllTableMemoryCaches();
 
       // Also hydrate sync_queue into idbMemoryCache['sync_queue'] for legacy readers
@@ -785,6 +917,7 @@ export async function reconcileRemoteTableSnapshot(
   remoteRows: any[],
   scopeWorkspaceIds?: string[]
 ): Promise<void> {
+  await initIndexedDB();
   const nowIso = new Date().toISOString();
   const remoteMap = new Map<string, any>();
   for (const row of remoteRows || []) {
@@ -819,26 +952,23 @@ export async function reconcileRemoteTableSnapshot(
       // Preserve pending local changes; keep remote reference metadata if helpful without clobbering local edits
       return;
     }
-    const env = normalizeToEnvelope(table, remoteRow, {
-      remoteId: id,
-      syncState: 'synced',
-      remoteSyncedAt: nowIso,
-      remoteUpdatedAt: remoteRow.updated_at || remoteRow.created_at || nowIso,
-      isDeleted: Boolean(remoteRow.is_deleted === true),
-      localTxId: null,
-      conflictRemoteData: null,
-      conflictReason: null,
-      conflictDetectedAt: null
-    });
+    const env = cloneSafeForIDB(
+      normalizeToEnvelope(table, remoteRow, {
+        remoteId: id,
+        syncState: 'synced',
+        remoteSyncedAt: nowIso,
+        remoteUpdatedAt: remoteRow.updated_at || remoteRow.created_at || nowIso,
+        isDeleted: Boolean(remoteRow.is_deleted === true),
+        localTxId: null,
+        conflictRemoteData: null,
+        conflictReason: null,
+        conflictDetectedAt: null
+      })
+    );
     toPut.push(env);
   });
 
-  // Apply to in-memory cache
-  toDeleteKeys.forEach((k) => idbRecordEnvelopeCache.delete(k));
-  toPut.forEach((env) => idbRecordEnvelopeCache.set(env.localKey, env));
-  rebuildTableMemoryCache(table);
-
-  // Persist atomically in IndexedDB
+  // Persist atomically in IndexedDB first, then sync memory cache
   try {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
@@ -848,7 +978,12 @@ export async function reconcileRemoteTableSnapshot(
       toPut.forEach((env) => store.put(env));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Reconcile snapshot transaction aborted'));
     });
+
+    toDeleteKeys.forEach((k) => idbRecordEnvelopeCache.delete(k));
+    toPut.forEach((env) => idbRecordEnvelopeCache.set(env.localKey, env));
+    rebuildTableMemoryCache(table);
   } catch (err) {
     console.warn(`[IndexedDB] Error reconciling remote snapshot for ${table}:`, err);
   }
@@ -866,9 +1001,11 @@ export async function commitLocalTransactionAtomic(params: {
   workspaceId?: string;
 }): Promise<void> {
   const { envelopesToPut, keysToDelete = [], queueEntry = null, workspaceId } = params;
+  const safeEnvelopes = envelopesToPut.map((env) => cloneSafeForIDB(env));
+  const safeQueueEntry = queueEntry ? cloneSafeForIDB(normalizeQueueEntry(queueEntry)) : null;
   const affectedTables = new Set<string>();
 
-  // Persist atomically to IndexedDB first; only finalize memory cache once IDB succeeds (or fallback safely)
+  // Persist atomically to IndexedDB first; only finalize memory cache once IDB commits cleanly
   try {
     const db = await openDB();
     const storeNames = ['records', 'sync_queue', 'sync_metadata'];
@@ -879,13 +1016,13 @@ export async function commitLocalTransactionAtomic(params: {
       const metaStore = tx.objectStore('sync_metadata');
 
       keysToDelete.forEach((k) => recStore.delete(k));
-      envelopesToPut.forEach((env) => {
+      safeEnvelopes.forEach((env) => {
         recStore.put(env);
         affectedTables.add(env.table);
       });
 
-      if (queueEntry) {
-        qStore.put(normalizeQueueEntry(queueEntry));
+      if (safeQueueEntry) {
+        qStore.put(safeQueueEntry);
       }
 
       if (workspaceId && workspaceId !== GLOBAL_WORKSPACE_ID) {
@@ -899,20 +1036,22 @@ export async function commitLocalTransactionAtomic(params: {
             conflictCount: 0,
             updatedAt: new Date().toISOString()
           };
-          metaStore.put({
-            ...prev,
-            pendingCount: queueEntry ? (prev.pendingCount || 0) + 1 : (prev.pendingCount || 0),
-            updatedAt: new Date().toISOString()
-          });
+          metaStore.put(
+            cloneSafeForIDB({
+              ...prev,
+              pendingCount: safeQueueEntry ? (prev.pendingCount || 0) + 1 : (prev.pendingCount || 0),
+              updatedAt: new Date().toISOString()
+            })
+          );
         };
       }
 
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
       tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     });
   } catch (err) {
-    console.warn('[IndexedDB] Atomic transaction commit error:', err);
+    console.error('[IndexedDB] Atomic transaction commit error:', err);
     throw err;
   }
 
@@ -922,20 +1061,19 @@ export async function commitLocalTransactionAtomic(params: {
     if (prev) affectedTables.add(prev.table);
     idbRecordEnvelopeCache.delete(k);
   });
-  envelopesToPut.forEach((env) => {
+  safeEnvelopes.forEach((env) => {
     idbRecordEnvelopeCache.set(env.localKey, env);
     affectedTables.add(env.table);
   });
   affectedTables.forEach((t) => rebuildTableMemoryCache(t));
 
-  if (queueEntry) {
-    const normalized = normalizeQueueEntry(queueEntry);
+  if (safeQueueEntry) {
     const currentQ: SyncQueueEntry[] = Array.isArray(idbMemoryCache['sync_queue'])
       ? [...idbMemoryCache['sync_queue']]
       : [];
-    const idx = currentQ.findIndex((q) => q.id === normalized.id);
-    if (idx >= 0) currentQ[idx] = normalized;
-    else currentQ.push(normalized);
+    const idx = currentQ.findIndex((q) => q.id === safeQueueEntry.id);
+    if (idx >= 0) currentQ[idx] = safeQueueEntry;
+    else currentQ.push(safeQueueEntry);
     idbMemoryCache['sync_queue'] = currentQ;
   }
 }
@@ -981,38 +1119,44 @@ export async function restoreRecordsSnapshot(
   }
 }
 
-export async function putRecordEnvelopes(envelopes: StoredRecordEnvelope[]): Promise<void> {
+export async function putRecordEnvelopes(
+  envelopes: StoredRecordEnvelope[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!envelopes.length) return;
+  const safeEnvelopes = envelopes.map((env) => cloneSafeForIDB(env));
   const affectedTables = new Set<string>();
-  envelopes.forEach((env) => {
-    idbRecordEnvelopeCache.set(env.localKey, env);
-    affectedTables.add(env.table);
-  });
-  affectedTables.forEach((t) => rebuildTableMemoryCache(t));
 
   try {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('records', 'readwrite');
       const store = tx.objectStore('records');
-      envelopes.forEach((env) => store.put(env));
+      safeEnvelopes.forEach((env) => store.put(env));
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB putRecordEnvelopes failed'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB putRecordEnvelopes aborted'));
     });
+
+    safeEnvelopes.forEach((env) => {
+      idbRecordEnvelopeCache.set(env.localKey, env);
+      affectedTables.add(env.table);
+    });
+    affectedTables.forEach((t) => rebuildTableMemoryCache(t));
   } catch (err) {
-    console.warn('[IndexedDB] Error putting record envelopes:', err);
+    console.error('[IndexedDB] Error putting record envelopes:', err);
+    if (options?.throwOnError) {
+      throw err;
+    }
   }
 }
 
-export async function deleteRecordEnvelopesByKeys(localKeys: string[]): Promise<void> {
+export async function deleteRecordEnvelopesByKeys(
+  localKeys: string[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!localKeys.length) return;
   const affectedTables = new Set<string>();
-  localKeys.forEach((k) => {
-    const prev = idbRecordEnvelopeCache.get(k);
-    if (prev) affectedTables.add(prev.table);
-    idbRecordEnvelopeCache.delete(k);
-  });
-  affectedTables.forEach((t) => rebuildTableMemoryCache(t));
 
   try {
     const db = await openDB();
@@ -1021,10 +1165,21 @@ export async function deleteRecordEnvelopesByKeys(localKeys: string[]): Promise<
       const store = tx.objectStore('records');
       localKeys.forEach((k) => store.delete(k));
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB deleteRecordEnvelopesByKeys failed'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB deleteRecordEnvelopesByKeys aborted'));
     });
+
+    localKeys.forEach((k) => {
+      const prev = idbRecordEnvelopeCache.get(k);
+      if (prev) affectedTables.add(prev.table);
+      idbRecordEnvelopeCache.delete(k);
+    });
+    affectedTables.forEach((t) => rebuildTableMemoryCache(t));
   } catch (err) {
-    console.warn('[IndexedDB] Error deleting record envelopes:', err);
+    console.error('[IndexedDB] Error deleting record envelopes:', err);
+    if (options?.throwOnError) {
+      throw err;
+    }
   }
 }
 
@@ -1034,14 +1189,16 @@ export async function deleteRecordEnvelopesByKeys(localKeys: string[]): Promise<
 
 export async function saveWorkspaceCacheEntries(entries: WorkspaceCacheEntry[]): Promise<void> {
   if (!entries.length) return;
+  const safeEntries = entries.map((e) => cloneSafeForIDB(e));
   try {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('workspace_cache', 'readwrite');
       const store = tx.objectStore('workspace_cache');
-      entries.forEach((entry) => store.put(entry));
+      safeEntries.forEach((entry) => store.put(entry));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('workspace_cache transaction aborted'));
     });
   } catch (err) {
     console.warn('[IndexedDB] Error saving workspace_cache:', err);
@@ -1101,7 +1258,16 @@ export async function getAllSyncQueueEntries(): Promise<SyncQueueEntry[]> {
 }
 
 export async function putSyncQueueEntry(entry: SyncQueueEntry): Promise<void> {
-  const normalized = normalizeQueueEntry(entry);
+  const normalized = cloneSafeForIDB(normalizeQueueEntry(entry));
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('sync_queue', 'readwrite');
+    tx.objectStore('sync_queue').put(normalized);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB putSyncQueueEntry failed'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB putSyncQueueEntry aborted'));
+  });
+
   const currentQ: SyncQueueEntry[] = Array.isArray(idbMemoryCache['sync_queue'])
     ? [...idbMemoryCache['sync_queue']]
     : [];
@@ -1109,25 +1275,9 @@ export async function putSyncQueueEntry(entry: SyncQueueEntry): Promise<void> {
   if (idx >= 0) currentQ[idx] = normalized;
   else currentQ.push(normalized);
   idbMemoryCache['sync_queue'] = currentQ;
-
-  try {
-    const db = await openDB();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('sync_queue', 'readwrite');
-      tx.objectStore('sync_queue').put(normalized);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch (err) {
-    console.warn('[IndexedDB] Error saving sync_queue entry:', err);
-  }
 }
 
 export async function deleteSyncQueueEntry(id: string): Promise<void> {
-  if (Array.isArray(idbMemoryCache['sync_queue'])) {
-    idbMemoryCache['sync_queue'] = idbMemoryCache['sync_queue'].filter((q: any) => String(q.id) !== String(id));
-  }
-
   try {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
@@ -1136,6 +1286,9 @@ export async function deleteSyncQueueEntry(id: string): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+    if (Array.isArray(idbMemoryCache['sync_queue'])) {
+      idbMemoryCache['sync_queue'] = idbMemoryCache['sync_queue'].filter((q: any) => String(q.id) !== String(id));
+    }
   } catch (err) {
     console.warn('[IndexedDB] Error deleting sync_queue entry:', err);
   }
@@ -1321,7 +1474,8 @@ export async function saveAllToIDB(storeName: IDBStoreName, items: any[]): Promi
 export async function upsertToIDB(
   storeName: IDBStoreName,
   itemOrItems: any | any[],
-  syncStateOverride?: RecordSyncState
+  syncStateOverride?: RecordSyncState,
+  options?: { partialSelect?: boolean; throwOnError?: boolean }
 ): Promise<void> {
   const newItems = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
   if (!newItems.length) return;
@@ -1337,15 +1491,34 @@ export async function upsertToIDB(
 
   const nowIso = new Date().toISOString();
   const envelopes: StoredRecordEnvelope[] = [];
+  const isWorkspaceScoped = WORKSPACE_SCOPED_TABLES.has(storeName);
+
   for (const rawItem of newItems) {
     if (!rawItem || typeof rawItem !== 'object') continue;
-    const itemId = String(rawItem.id || generateFallbackUuid());
+    // Never invent synthetic UUIDs for partial read results lacking `id` (prevents ghost records)
+    if (!rawItem.id) continue;
+
+    const itemId = String(rawItem.id);
     const existing = idbRecordEnvelopeCache.get(makeLocalKey(storeName, itemId));
+
     // When caching an online read result (`syncStateOverride` undefined), never clobber an unsynced local mutation
     if (!syncStateOverride && existing && existing.syncState !== 'synced') {
       continue;
     }
+
+    // For partial column selects (e.g. `select('id, name')`), only enrich an already-cached full record;
+    // never insert an incomplete new envelope missing `company_id` or `is_deleted`.
+    if (options?.partialSelect && !existing) {
+      continue;
+    }
+
     const mergedData = existing ? { ...existing.data, ...rawItem, id: itemId } : { ...rawItem, id: itemId };
+
+    // Never insert workspace-scoped rows without `company_id`
+    if (isWorkspaceScoped && !mergedData.company_id) {
+      continue;
+    }
+
     envelopes.push(
       normalizeToEnvelope(storeName, mergedData, {
         remoteId: itemId,
@@ -1357,7 +1530,7 @@ export async function upsertToIDB(
   }
 
   if (envelopes.length > 0) {
-    await putRecordEnvelopes(envelopes);
+    await putRecordEnvelopes(envelopes, { throwOnError: options?.throwOnError });
   }
 }
 

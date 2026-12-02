@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS public.users CASCADE;
 DROP TABLE IF EXISTS public.vendors CASCADE;
 DROP TABLE IF EXISTS public.customers CASCADE;
 DROP TABLE IF EXISTS public.purchase_bills CASCADE;
+DROP TABLE IF EXISTS public.purchase_orders CASCADE;
 DROP TABLE IF EXISTS public.sales_invoices CASCADE;
 DROP TABLE IF EXISTS public.stock_items CASCADE;
 DROP TABLE IF EXISTS public.duties_taxes CASCADE;
@@ -119,6 +120,25 @@ CREATE TABLE public.purchase_bills (
   created_at timestamptz DEFAULT now()
 );
 
+CREATE TABLE public.purchase_orders (
+  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
+  company_id uuid REFERENCES public.companies(id) ON DELETE CASCADE,
+  party_id uuid,
+  order_number text NOT NULL,
+  date date NOT NULL DEFAULT CURRENT_DATE,
+  supplier_name text NOT NULL,
+  items jsonb DEFAULT '[]'::jsonb,
+  items_description text,
+  amount numeric DEFAULT 0,
+  notes text,
+  status text DEFAULT 'Open',
+  converted_bill_id uuid,
+  converted_bill_number text,
+  is_deleted boolean DEFAULT false,
+  updated_at timestamptz DEFAULT now(),
+  created_at timestamptz DEFAULT now()
+);
+
 CREATE TABLE public.sales_invoices (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY, 
   company_id uuid REFERENCES public.companies(id) ON DELETE CASCADE, 
@@ -140,6 +160,7 @@ CREATE TABLE public.stock_items (
   id uuid DEFAULT gen_random_uuid() PRIMARY KEY, 
   company_id uuid REFERENCES public.companies(id) ON DELETE CASCADE, 
   name text NOT NULL, 
+  alias text, 
   hsn text, 
   rate numeric DEFAULT 0, 
   selling_price numeric DEFAULT 0, 
@@ -188,6 +209,7 @@ ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.vendors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.purchase_bills ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.purchase_orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sales_invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stock_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.duties_taxes ENABLE ROW LEVEL SECURITY;
@@ -201,6 +223,7 @@ CREATE POLICY "Manage own users" ON public.users FOR ALL TO authenticated USING 
 CREATE POLICY "Manage company vendors" ON public.vendors FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
 CREATE POLICY "Manage company customers" ON public.customers FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
 CREATE POLICY "Manage company purchase bills" ON public.purchase_bills FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
+CREATE POLICY "Manage company purchase orders" ON public.purchase_orders FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
 CREATE POLICY "Manage company sales" ON public.sales_invoices FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
 CREATE POLICY "Manage company stock" ON public.stock_items FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
 CREATE POLICY "Manage company taxes" ON public.duties_taxes FOR ALL TO authenticated USING (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid())) WITH CHECK (company_id IN (SELECT id FROM public.companies WHERE created_by = auth.uid() OR user_id = auth.uid()));
