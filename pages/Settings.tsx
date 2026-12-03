@@ -62,6 +62,7 @@ import {
   normalizeVersion,
   sanitizeExternalReleaseUrl,
   setAutoUpdateEnabled,
+  setSkippedUpdateVersion,
   type UpdateCheckResult,
 } from '../lib/appUpdater';
 import { isElectron } from '../utils/electronHelper';
@@ -225,14 +226,22 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   }, [activeTab]);
 
-  const handleCheckForUpdates = async () => {
+  const handleCheckForUpdates = async (manual = false) => {
     setCheckingUpdate(true);
     setUpdateDownloadErr(null);
+    if (manual) {
+      setUpdateMsg('Fetching latest release from app_releases...');
+    }
     try {
-      const res = await checkForAppUpdate();
+      const res = await checkForAppUpdate({ force: manual });
       setInstalledVersion(res.currentVersion);
       setUpdateResult(res);
-      setUpdateMsg(res.message);
+      setUpdateMsg(`${res.message} (Checked ${res.checkedAt})`);
+
+      if (manual && res.status === 'update_available' && res.latestRelease) {
+        setSkippedUpdateVersion(null);
+        window.dispatchEvent(new CustomEvent('zenterprime:open-update-modal', { detail: res.latestRelease }));
+      }
     } finally {
       setCheckingUpdate(false);
     }
@@ -244,7 +253,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   useEffect(() => {
     if (activeTab === 'updates' && !updateResult && !checkingUpdate) {
-      handleCheckForUpdates();
+      handleCheckForUpdates(false);
     }
   }, [activeTab]);
 
@@ -267,7 +276,9 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const handleDownloadReleaseUpdate = async () => {
     const rel = updateResult?.latestRelease;
     if (!rel) return;
-    const safeUrl = sanitizeExternalReleaseUrl(rel.setup_download_url);
+    const safeUrl =
+      sanitizeExternalReleaseUrl(rel.setup_download_url) ||
+      sanitizeExternalReleaseUrl(rel.portable_download_url);
     if (!safeUrl) {
       setUpdateDownloadState('error');
       setUpdateDownloadErr('Download URL is invalid or missing.');
@@ -1476,12 +1487,12 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </div>
                 <button
                   type="button"
-                  onClick={handleCheckForUpdates}
+                  onClick={() => handleCheckForUpdates(true)}
                   disabled={checkingUpdate}
                   className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {checkingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  <span>Check for Updates</span>
+                  <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
                 </button>
               </div>
 
@@ -1518,7 +1529,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
                   <span
                     className={`text-xs font-semibold shrink-0 ${
-                      updateResult?.status === 'offline'
+                      updateResult?.status === 'offline' || updateResult?.status === 'no_releases'
                         ? 'text-amber-600'
                         : updateResult?.status === 'error' || updateResult?.status === 'schema_missing'
                         ? 'text-rose-600'
@@ -1527,6 +1538,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   >
                     {updateResult?.status === 'offline'
                       ? 'Offline'
+                      : updateResult?.status === 'no_releases'
+                      ? 'No Active Releases'
                       : updateResult?.status === 'schema_missing'
                       ? 'Registry Setup Pending'
                       : updateResult?.status === 'error'

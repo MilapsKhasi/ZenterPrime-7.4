@@ -49,8 +49,9 @@ const UpdateNotification: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    let onlineCheckSucceeded = false;
 
-    const timer = setTimeout(async () => {
+    const runUpdateCheck = async (allowWelcomeModal: boolean) => {
       const currentVer = await getInstalledAppVersion();
       if (!active) return;
       setInstalledVersion(currentVer);
@@ -58,6 +59,10 @@ const UpdateNotification: React.FC = () => {
       if (getAutoUpdateEnabled()) {
         const res = await checkForAppUpdate();
         if (!active) return;
+
+        if (res.status !== 'offline' && res.status !== 'error') {
+          onlineCheckSucceeded = true;
+        }
 
         if (res.status === 'update_available' && res.latestRelease) {
           const skippedVer = getSkippedUpdateVersion();
@@ -70,18 +75,41 @@ const UpdateNotification: React.FC = () => {
         }
       }
 
-      // Otherwise show one-time release highlights for the currently installed version
-      try {
-        const hasShown = localStorage.getItem(WELCOME_STORAGE_KEY);
-        if (!hasShown && active) {
-          setWelcomeOpen(true);
-        }
-      } catch {}
+      if (allowWelcomeModal) {
+        try {
+          const hasShown = localStorage.getItem(WELCOME_STORAGE_KEY);
+          if (!hasShown && active) {
+            setWelcomeOpen(true);
+          }
+        } catch {}
+      }
+    };
+
+    const timer = setTimeout(() => {
+      runUpdateCheck(true);
     }, 1800);
+
+    const handleOnlineReconnect = () => {
+      if (!onlineCheckSucceeded && active) {
+        runUpdateCheck(false);
+      }
+    };
+    const handleManualOpenModal = (ev: Event) => {
+      const release = (ev as CustomEvent<AppReleaseRecord>).detail;
+      if (release && active) {
+        setAvailableRelease(release);
+        setDownloadError(null);
+        setUpdateModalOpen(true);
+      }
+    };
+    window.addEventListener('online', handleOnlineReconnect);
+    window.addEventListener('zenterprime:open-update-modal', handleManualOpenModal);
 
     return () => {
       active = false;
       clearTimeout(timer);
+      window.removeEventListener('online', handleOnlineReconnect);
+      window.removeEventListener('zenterprime:open-update-modal', handleManualOpenModal);
     };
   }, []);
 
@@ -124,7 +152,9 @@ const UpdateNotification: React.FC = () => {
 
   const handleDownloadAndInstall = async () => {
     if (!availableRelease) return;
-    const safeDownloadUrl = sanitizeExternalReleaseUrl(availableRelease.setup_download_url);
+    const safeDownloadUrl =
+      sanitizeExternalReleaseUrl(availableRelease.setup_download_url) ||
+      sanitizeExternalReleaseUrl(availableRelease.portable_download_url);
     if (!safeDownloadUrl) {
       setDownloadState('error');
       setDownloadError('Release download link is missing or not from a verified source.');
@@ -182,7 +212,9 @@ const UpdateNotification: React.FC = () => {
   // Priority 1: Remote Update Available Modal
   if (updateModalOpen && availableRelease) {
     const remoteVer = normalizeVersion(availableRelease.version);
-    const safeSetupUrl = sanitizeExternalReleaseUrl(availableRelease.setup_download_url);
+    const safeSetupUrl =
+      sanitizeExternalReleaseUrl(availableRelease.setup_download_url) ||
+      sanitizeExternalReleaseUrl(availableRelease.portable_download_url);
     const safeReleasePage = sanitizeExternalReleaseUrl(availableRelease.release_page_url);
     const sizeLabel = formatBytesCompact(availableRelease.setup_size_bytes);
 

@@ -1,5 +1,5 @@
 import { APP_VERSION } from '../types';
-import { realSupabase, isEffectivelyOffline } from './supabase';
+import { realSupabase, isEffectivelyOffline, markNetworkOnline } from './supabase';
 
 export interface AppReleaseRecord {
   id: string;
@@ -133,9 +133,13 @@ export function sanitizeExternalReleaseUrl(url?: string | null): string | null {
   }
 }
 
-export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
+export async function checkForAppUpdate(options?: { force?: boolean }): Promise<UpdateCheckResult> {
   const currentVersion = await getInstalledAppVersion();
   const checkedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  if (options?.force && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    markNetworkOnline();
+  }
 
   if (isEffectivelyOffline()) {
     return {
@@ -169,6 +173,15 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
           latestRelease: null,
           checkedAt,
           message: 'Release table not initialized yet. Run app_releases_migration.sql in Supabase.',
+        };
+      }
+      if (error.code === '42501' || msg.includes('permission denied') || msg.includes('rls')) {
+        return {
+          status: 'schema_missing',
+          currentVersion,
+          latestRelease: null,
+          checkedAt,
+          message: 'Permission denied reading app_releases. Run app_releases_migration.sql to grant public SELECT access.',
         };
       }
       if (msg.includes('failed to fetch') || msg.includes('network')) {
