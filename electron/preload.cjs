@@ -28,4 +28,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     transfer: (payload) => ipcRenderer.invoke('license:transfer', payload),
     clearCache: (payload) => ipcRenderer.invoke('license:clear-cache', payload),
   },
+  updater: {
+    download: (payload) => ipcRenderer.invoke('updater:download', payload),
+    cancelDownload: () => ipcRenderer.invoke('updater:cancel-download'),
+    installAndRestart: (payload) => ipcRenderer.invoke('updater:install-and-restart', payload),
+    openReleaseUrl: (url) => ipcRenderer.invoke('updater:open-release-url', url),
+    onProgress: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_event, progress) => callback(progress);
+      ipcRenderer.on('updater:download-progress', listener);
+      return () => ipcRenderer.removeListener('updater:download-progress', listener);
+    },
+  },
 });

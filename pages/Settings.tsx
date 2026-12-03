@@ -28,6 +28,18 @@ import {
   isActivePaidLifecycleState,
   type EntitlementKey
 } from '../lib/licensing';
+import { APP_VERSION, APP_VERSION_LABEL } from '../types';
+import {
+  checkForAppUpdate,
+  formatBytesCompact,
+  getAutoUpdateEnabled,
+  getInstalledAppVersion,
+  normalizeVersion,
+  sanitizeExternalReleaseUrl,
+  setAutoUpdateEnabled,
+  type UpdateCheckResult,
+} from '../lib/appUpdater';
+import { isElectron } from '../utils/electronHelper';
 
 interface SettingsProps {
   onClose?: () => void;
@@ -115,9 +127,17 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const [licenseActionError, setLicenseActionError] = useState<string | null>(null);
 
   // Updates State
+  const desktopMode = isElectron();
+  const [installedVersion, setInstalledVersion] = useState<string>(normalizeVersion(APP_VERSION));
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateMsg, setUpdateMsg] = useState('Last Checked: Never checked in this session');
-  const [autoUpdateNotifs, setAutoUpdateNotifs] = useState(true);
+  const [updateMsg, setUpdateMsg] = useState('Click "Check for Updates" to query latest release.');
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [autoUpdateNotifs, setAutoUpdateNotifs] = useState<boolean>(() => getAutoUpdateEnabled());
+  const [updateDownloadState, setUpdateDownloadState] = useState<'idle' | 'downloading' | 'ready' | 'error'>('idle');
+  const [updateDownloadPct, setUpdateDownloadPct] = useState<number>(0);
+  const [updateDownloadedPath, setUpdateDownloadedPath] = useState<string | null>(null);
+  const [updateDownloadErr, setUpdateDownloadErr] = useState<string | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   // Backup State
   const [autoBackupEnabled, setAutoBackupEnabled] = useState(true);
@@ -156,6 +176,89 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       loadDevices();
     }
   }, [activeTab]);
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateDownloadErr(null);
+    try {
+      const res = await checkForAppUpdate();
+      setInstalledVersion(res.currentVersion);
+      setUpdateResult(res);
+      setUpdateMsg(res.message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
+    getInstalledAppVersion().then((ver) => setInstalledVersion(ver));
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'updates' && !updateResult && !checkingUpdate) {
+      handleCheckForUpdates();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!desktopMode || !window.electronAPI?.updater?.onProgress) return;
+    return window.electronAPI.updater.onProgress((progress) => {
+      if (progress.status === 'downloading') {
+        setUpdateDownloadState('downloading');
+        if (typeof progress.percent === 'number') {
+          setUpdateDownloadPct(progress.percent);
+        }
+      } else if (progress.status === 'downloaded' && progress.filePath) {
+        setUpdateDownloadState('ready');
+        setUpdateDownloadPct(100);
+        setUpdateDownloadedPath(progress.filePath);
+      }
+    });
+  }, [desktopMode]);
+
+  const handleDownloadReleaseUpdate = async () => {
+    const rel = updateResult?.latestRelease;
+    if (!rel) return;
+    const safeUrl = sanitizeExternalReleaseUrl(rel.setup_download_url);
+    if (!safeUrl) {
+      setUpdateDownloadState('error');
+      setUpdateDownloadErr('Download URL is invalid or missing.');
+      return;
+    }
+
+    if (desktopMode && window.electronAPI?.updater) {
+      setUpdateDownloadErr(null);
+      setUpdateDownloadState('downloading');
+      setUpdateDownloadPct(0);
+      const res = await window.electronAPI.updater.download({
+        downloadUrl: safeUrl,
+        fileName: rel.setup_file_name || `ZenterPrime-Setup-${normalizeVersion(rel.version)}.exe`,
+        version: normalizeVersion(rel.version),
+      });
+      if (res.success && res.filePath) {
+        setUpdateDownloadedPath(res.filePath);
+        setUpdateDownloadPct(100);
+        setUpdateDownloadState('ready');
+      } else {
+        setUpdateDownloadState('error');
+        setUpdateDownloadErr(res.error || 'Failed to download update installer.');
+      }
+    } else {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleInstallAndRestartUpdate = async () => {
+    if (!updateDownloadedPath || !window.electronAPI?.updater) return;
+    setInstallingUpdate(true);
+    setUpdateDownloadErr(null);
+    const res = await window.electronAPI.updater.installAndRestart({ filePath: updateDownloadedPath });
+    if (!res.success) {
+      setInstallingUpdate(false);
+      setUpdateDownloadState('error');
+      setUpdateDownloadErr(res.error || 'Failed to start installer.');
+    }
+  };
 
   const handleRevokeDevice = async (deviceId: string) => {
     if (!window.confirm('Are you sure you want to revoke this browser device? This device will immediately lose access and must verify the 4-digit Z-PIN to reconnect.')) {
@@ -1306,8 +1409,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
-                <span>Desktop Build: <strong>v7.4.0 (Early Access)</strong></span>
+                <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                <span>Desktop Build: <strong>{APP_VERSION_LABEL}</strong></span>
                 <button type="button" onClick={() => navigate('/companies')} className="text-slate-600 dark:text-slate-300 font-bold hover:underline">
                   Switch Workspace
                 </button>
@@ -1321,17 +1424,11 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">Software Updates & Build Version</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Validate your local desktop build against the remote release server.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Validate your installed build against the Supabase release registry and GitHub Releases.</p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setCheckingUpdate(true);
-                    setTimeout(() => {
-                      setCheckingUpdate(false);
-                      setUpdateMsg('✅ Your software is up to date with v7.4.0 (Early Access) release.');
-                    }, 1200);
-                  }}
+                  onClick={handleCheckForUpdates}
                   disabled={checkingUpdate}
                   className="flex items-center space-x-1.5 bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
                 >
@@ -1348,40 +1445,128 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     </div>
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">ZenterPrime v7.4.0 (Early Access)</h4>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white uppercase tracking-wider">v7.4.0 (Early Access)</span>
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">ZenterPrime v{installedVersion}</h4>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white uppercase tracking-wider">
+                          {updateResult?.status === 'update_available' && updateResult.latestRelease
+                            ? `v${normalizeVersion(updateResult.latestRelease.version)} Available`
+                            : `v${installedVersion} Installed`}
+                        </span>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                        Build ID: 7.4.0.26401 • Released: 2026-10-14
+                        {updateResult?.latestRelease
+                          ? `Latest Remote Release: v${normalizeVersion(updateResult.latestRelease.version)} • Checked ${updateResult.checkedAt}`
+                          : `Installed Version: v${installedVersion}${updateResult?.checkedAt ? ` • Checked ${updateResult.checkedAt}` : ''}`}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => alert("System is fully up to date with v7.4.0 (Early Access).")}
-                    className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold rounded-lg transition-colors cursor-pointer w-fit"
+                    onClick={handleCheckForUpdates}
+                    disabled={checkingUpdate}
+                    className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold rounded-lg transition-colors cursor-pointer w-fit disabled:opacity-50"
                   >
-                    Check Now
+                    {checkingUpdate ? 'Checking...' : 'Check Now'}
                   </button>
                 </div>
 
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 font-mono">
+                <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 font-mono">
                   <span>{updateMsg}</span>
-                  <span className="text-emerald-600 font-bold">Server: Connected</span>
+                  <span
+                    className={`font-bold shrink-0 ${
+                      updateResult?.status === 'offline'
+                        ? 'text-amber-600'
+                        : updateResult?.status === 'error' || updateResult?.status === 'schema_missing'
+                        ? 'text-rose-600'
+                        : 'text-emerald-600'
+                    }`}
+                  >
+                    {updateResult?.status === 'offline'
+                      ? 'Server: Offline'
+                      : updateResult?.status === 'schema_missing'
+                      ? 'Registry: Setup Needed'
+                      : updateResult?.status === 'error'
+                      ? 'Server: Error'
+                      : 'Server: Connected'}
+                  </span>
                 </div>
+
+                {updateResult?.status === 'update_available' && updateResult.latestRelease && (
+                  <div className="p-4 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h4 className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                          {updateResult.latestRelease.release_name || `ZenterPrime v${normalizeVersion(updateResult.latestRelease.version)}`} is ready to install
+                        </h4>
+                        <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
+                          Upgrading preserves all offline IndexedDB data and workspace settings in ZenterPrime.
+                          {updateResult.latestRelease.setup_size_bytes
+                            ? ` Installer size: ${formatBytesCompact(updateResult.latestRelease.setup_size_bytes)}.`
+                            : ''}
+                        </p>
+                      </div>
+                      {updateDownloadState === 'ready' ? (
+                        <button
+                          type="button"
+                          onClick={handleInstallAndRestartUpdate}
+                          disabled={installingUpdate}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {installingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                          <span>{installingUpdate ? 'Restarting...' : 'Install & Restart Now'}</span>
+                        </button>
+                      ) : updateDownloadState === 'downloading' ? (
+                        <span className="text-xs font-mono font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                          Downloading {updateDownloadPct}%...
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleDownloadReleaseUpdate}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-primary hover:bg-primary-dark text-white text-xs font-bold rounded-lg transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{desktopMode ? 'Download & Install Update' : 'Download Installer (.exe)'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {updateDownloadState === 'downloading' && (
+                      <div className="w-full h-2 bg-indigo-200 dark:bg-indigo-900 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-indigo-600 transition-all duration-200"
+                          style={{ width: `${Math.max(4, updateDownloadPct)}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {updateDownloadErr && (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{updateDownloadErr}</p>
+                    )}
+
+                    {updateResult.latestRelease.release_notes && (
+                      <div className="text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-slate-800 whitespace-pre-line">
+                        {updateResult.latestRelease.release_notes}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Installed Build</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">v7.4.0 (Early Access)</span>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">v{installedVersion}</span>
                   </div>
                   <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Release Channel</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">Early Access Edition</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Latest Remote Version</span>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                      {updateResult?.latestRelease ? `v${normalizeVersion(updateResult.latestRelease.version)}` : 'Not checked'}
+                    </span>
                   </div>
                   <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Build Target</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">Desktop / Web Client</span>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                      {desktopMode ? 'Windows Desktop (.exe)' : 'Web Client'}
+                    </span>
                   </div>
                 </div>
 
@@ -1462,7 +1647,11 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   </div>
                   <button 
                     type="button" 
-                    onClick={() => setAutoUpdateNotifs(!autoUpdateNotifs)}
+                    onClick={() => {
+                      const next = !autoUpdateNotifs;
+                      setAutoUpdateNotifs(next);
+                      setAutoUpdateEnabled(next);
+                    }}
                     className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${autoUpdateNotifs ? 'bg-primary cursor-pointer' : 'bg-slate-200 dark:bg-slate-700 cursor-pointer'}`}
                   >
                     <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${autoUpdateNotifs ? 'translate-x-5' : 'translate-x-0'}`} />

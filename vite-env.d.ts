@@ -82,6 +82,27 @@ interface ElectronLicenseAPI {
   clearCache: (payload?: { userId?: string }) => Promise<{ success: boolean }>;
 }
 
+interface ElectronUpdaterProgress {
+  status: 'downloading' | 'downloaded' | 'error';
+  version?: string;
+  receivedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  filePath?: string;
+}
+
+interface ElectronUpdaterAPI {
+  download: (payload: {
+    downloadUrl: string;
+    fileName?: string | null;
+    version?: string;
+  }) => Promise<{ success: boolean; filePath?: string; receivedBytes?: number; error?: string }>;
+  cancelDownload: () => Promise<{ success: boolean }>;
+  installAndRestart: (payload: { filePath: string }) => Promise<{ success: boolean; error?: string }>;
+  openReleaseUrl: (url: string) => Promise<{ success: boolean; error?: string }>;
+  onProgress: (callback: (progress: ElectronUpdaterProgress) => void) => () => void;
+}
+
 interface ElectronAPI {
   isElectron: boolean;
   platform: string;
@@ -93,6 +114,7 @@ interface ElectronAPI {
   close: () => void;
   deviceSecurity?: ElectronDeviceSecurityAPI;
   license?: ElectronLicenseAPI;
+  updater?: ElectronUpdaterAPI;
 }
 
 interface Window {
