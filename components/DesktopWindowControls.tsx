@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Maximize, Minimize, X } from 'lucide-react';
+import { APP_VERSION } from '../types';
 import {
   isElectron,
   minimizeDesktopWindow,
@@ -10,15 +11,20 @@ import {
 } from '../utils/electronHelper';
 
 export const HeaderBrandMark: React.FC = () => (
-  <div className="flex items-center gap-4 min-w-0 select-none">
+  <div className="flex items-center gap-3 min-w-0 select-none">
     <div className="w-[34px] h-[34px] rounded-[4px] bg-[#4338ca] flex items-center justify-center shrink-0">
       <span className="text-white font-bold text-[18px] leading-none tracking-normal select-none">
         Z
       </span>
     </div>
-    <span className="text-[16px] font-normal text-[#4338ca] dark:text-indigo-300 tracking-normal leading-none whitespace-nowrap">
-      ZenterPrime
-    </span>
+    <div className="flex items-baseline gap-2 min-w-0">
+      <span className="text-[16px] font-medium text-[#4338ca] dark:text-indigo-300 tracking-normal leading-none whitespace-nowrap">
+        ZenterPrime
+      </span>
+      <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 leading-none whitespace-nowrap">
+        v{APP_VERSION}
+      </span>
+    </div>
   </div>
 );
 

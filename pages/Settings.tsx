@@ -69,6 +69,7 @@ import { isElectron } from '../utils/electronHelper';
 
 interface SettingsProps {
   onClose?: () => void;
+  initialTab?: SettingsTabId;
 }
 
 type SettingsTabId =
@@ -82,7 +83,7 @@ type SettingsTabId =
   | 'recycle'
   | 'danger';
 
-const Settings: React.FC<SettingsProps> = ({ onClose }) => {
+const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' }) => {
   const navigate = useNavigate();
   const cid = getActiveCompanyId();
   const { activeCompany } = useCompany();
@@ -109,7 +110,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     else navigate(-1);
   };
 
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('business');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [userEmail, setUserEmail] = useState('');
