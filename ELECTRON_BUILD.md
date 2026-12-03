@@ -47,4 +47,6 @@ npm run electron:dev
 - **Routing**: `HashRouter` is used in `App.tsx` for navigation across Windows filesystem paths without route 404s.
 - **Single Instance**: Only one window instance will be created; subsequent launches will focus the active window.
 - **External Links**: All `http/https` links outside the app open safely in the user's default browser.
-- **Offline / Local Data**: Works with both Supabase cloud syncing and offline local storage caching.
+- **Offline / Local Data**: Works with both Supabase cloud syncing and offline local storage caching (IndexedDB and userData permanently pinned to `ZenterPrime`).
+- **Automated Releases**: Pushing a new `package.json` version to `main` triggers `.github/workflows/release-exe.yml` to build and publish Windows `.exe` artifacts automatically.
+
