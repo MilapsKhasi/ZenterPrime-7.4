@@ -1,5 +1,6 @@
 {
   "name": "purchase-master",
+  "productName": "ZenterPrime",
   "version": "7.4.0",
   "private": true,
   "type": "module",
@@ -79,6 +80,7 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "ZenterPrime",

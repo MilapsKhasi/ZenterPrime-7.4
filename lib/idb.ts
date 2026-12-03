@@ -1,8 +1,10 @@
 // Persistent Offline-First IndexedDB Data Layer for ZenterPrime Desktop & Web
-// Schema v5: Unified `records`, `workspace_cache`, `sync_queue`, `sync_metadata`,
-// `app_settings`, and `session_metadata` stores with non-destructive upgrade from v4.
+// Tied permanently to app name (`ZenterPrimeIDB`) — never versioned by app release —
+// with non-destructive migration from legacy `PurchaseMasterIDB` and v4 stores.
 
-const DB_NAME = 'PurchaseMasterIDB';
+export const APP_STORAGE_NAME = 'ZenterPrime';
+const DB_NAME = `${APP_STORAGE_NAME}IDB`;
+const LEGACY_DB_NAME = 'PurchaseMasterIDB';
 const DB_VERSION = 5;
 
 export const BUSINESS_TABLES = [
@@ -680,13 +682,221 @@ function setMetaRaw(db: IDBDatabase, key: string, value: any): Promise<void> {
   });
 }
 
+async function requestPersistentBrowserStorage(): Promise<void> {
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.storage &&
+      typeof navigator.storage.persisted === 'function' &&
+      typeof navigator.storage.persist === 'function'
+    ) {
+      const alreadyPersisted = await navigator.storage.persisted();
+      if (!alreadyPersisted) {
+        await navigator.storage.persist();
+      }
+    }
+  } catch {
+    // Best-effort persistent storage request; ignore unsupported environments
+  }
+}
+
+async function openLegacyDatabaseIfExists(): Promise<{ db: IDBDatabase | null; wasCreatedEmpty: boolean }> {
+  if (typeof window === 'undefined' || !window.indexedDB) {
+    return { db: null, wasCreatedEmpty: false };
+  }
+
+  // Fast existence check without creating an empty database when supported (Chrome/Electron/Edge)
+  try {
+    if (typeof window.indexedDB.databases === 'function') {
+      const dbs = await window.indexedDB.databases();
+      const found = Array.isArray(dbs) && dbs.some((d) => d && d.name === LEGACY_DB_NAME);
+      if (!found) {
+        return { db: null, wasCreatedEmpty: false };
+      }
+    }
+  } catch {
+    // Fall through to safe probe open
+  }
+
+  return new Promise((resolve) => {
+    let wasCreatedEmpty = false;
+    let settled = false;
+    let req: IDBOpenDBRequest;
+    try {
+      req = window.indexedDB.open(LEGACY_DB_NAME);
+    } catch {
+      resolve({ db: null, wasCreatedEmpty: false });
+      return;
+    }
+
+    req.onupgradeneeded = (event) => {
+      if ((event.oldVersion || 0) === 0) {
+        wasCreatedEmpty = true;
+      }
+    };
+
+    req.onsuccess = () => {
+      if (settled) return;
+      settled = true;
+      const legacyDb = req.result;
+      if (wasCreatedEmpty || legacyDb.objectStoreNames.length === 0) {
+        try {
+          legacyDb.close();
+        } catch {}
+        if (wasCreatedEmpty) {
+          try {
+            window.indexedDB.deleteDatabase(LEGACY_DB_NAME);
+          } catch {}
+        }
+        resolve({ db: null, wasCreatedEmpty });
+        return;
+      }
+      resolve({ db: legacyDb, wasCreatedEmpty: false });
+    };
+
+    req.onerror = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ db: null, wasCreatedEmpty: false });
+    };
+
+    req.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ db: null, wasCreatedEmpty: false });
+    };
+  });
+}
+
+async function readAllFromStore(db: IDBDatabase, storeName: string): Promise<any[]> {
+  if (!db.objectStoreNames.contains(storeName)) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+async function copyMissingRowsToTargetStore(
+  targetDb: IDBDatabase,
+  storeName: string,
+  rows: any[],
+  keyField: string
+): Promise<number> {
+  if (!rows.length || !targetDb.objectStoreNames.contains(storeName)) return 0;
+  return new Promise((resolve) => {
+    let inserted = 0;
+    try {
+      const tx = targetDb.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      for (const row of rows) {
+        if (!row || typeof row !== 'object' || row[keyField] === undefined || row[keyField] === null) continue;
+        const safeRow = cloneSafeForIDB(row);
+        const checkReq = store.get(safeRow[keyField]);
+        checkReq.onsuccess = () => {
+          if (!checkReq.result) {
+            store.put(safeRow);
+            inserted += 1;
+          }
+        };
+      }
+      tx.oncomplete = () => resolve(inserted);
+      tx.onerror = () => resolve(inserted);
+      tx.onabort = () => resolve(inserted);
+    } catch {
+      resolve(inserted);
+    }
+  });
+}
+
+/**
+ * Non-destructive one-time migration from legacy `PurchaseMasterIDB` into the
+ * app-name-tied `ZenterPrimeIDB` database so offline users updating from older
+ * versions keep 100% of their cached records, workspaces, sync queue, and sessions.
+ */
+async function migrateFromLegacyNamedDBIfNeeded(targetDb: IDBDatabase): Promise<void> {
+  const migrationFlagKey = `migrated_from_${LEGACY_DB_NAME}`;
+  try {
+    const alreadyDone = await getMetaRaw(targetDb, migrationFlagKey);
+    if (alreadyDone === true) return;
+
+    const { db: legacyDb } = await openLegacyDatabaseIfExists();
+    if (!legacyDb) {
+      await setMetaRaw(targetDb, migrationFlagKey, true);
+      return;
+    }
+
+    let totalCopied = 0;
+    try {
+      const directStores: Array<{ name: string; keyField: string; transform?: (r: any) => any }> = [
+        { name: 'records', keyField: 'localKey' },
+        { name: 'workspace_cache', keyField: 'id' },
+        { name: 'sync_queue', keyField: 'id', transform: (r) => normalizeQueueEntry(r) },
+        { name: 'sync_metadata', keyField: 'key' },
+        { name: 'app_settings', keyField: 'key' },
+        { name: 'session_metadata', keyField: 'userId' },
+        { name: 'meta', keyField: 'key' }
+      ];
+
+      for (const spec of directStores) {
+        const legacyRows = await readAllFromStore(legacyDb, spec.name);
+        if (legacyRows.length > 0) {
+          const prepared = spec.transform
+            ? legacyRows.filter((r) => r && typeof r === 'object').map(spec.transform)
+            : legacyRows;
+          totalCopied += await copyMissingRowsToTargetStore(targetDb, spec.name, prepared, spec.keyField);
+        }
+      }
+
+      // Also migrate legacy v4 per-table business stores if present in legacy DB
+      const legacyEnvelopes: StoredRecordEnvelope[] = [];
+      for (const table of BUSINESS_TABLES) {
+        if (!legacyDb.objectStoreNames.contains(table)) continue;
+        const rows = await readAllFromStore(legacyDb, table);
+        for (const row of rows) {
+          if (row && typeof row === 'object' && row.id) {
+            legacyEnvelopes.push(
+              normalizeToEnvelope(table, row, {
+                syncState: 'synced',
+                remoteSyncedAt: row.created_at || new Date().toISOString()
+              })
+            );
+          }
+        }
+      }
+
+      if (legacyEnvelopes.length > 0) {
+        totalCopied += await copyMissingRowsToTargetStore(targetDb, 'records', legacyEnvelopes, 'localKey');
+      }
+    } finally {
+      try {
+        legacyDb.close();
+      } catch {}
+    }
+
+    await setMetaRaw(targetDb, migrationFlagKey, true);
+    if (totalCopied > 0) {
+      console.log(`[IndexedDB] Preserved ${totalCopied} offline item(s) from ${LEGACY_DB_NAME} into ${DB_NAME}.`);
+    }
+  } catch (err) {
+    console.warn(`[IndexedDB] Legacy database migration note (${LEGACY_DB_NAME} -> ${DB_NAME}):`, err);
+  }
+}
+
 export async function initIndexedDB(): Promise<Record<string, any[]>> {
   if (isInitialized) return idbMemoryCache;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
+      requestPersistentBrowserStorage();
       const db = await openDB();
+      await migrateFromLegacyNamedDBIfNeeded(db);
       await migrateLegacyV4StoresIfNeeded(db);
 
       const allEnvelopes = await new Promise<StoredRecordEnvelope[]>((resolve, reject) => {

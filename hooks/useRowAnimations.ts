@@ -208,8 +208,8 @@ export function useRowAnimations<T extends { id: string | number }>({
   );
 
   /**
-   * Added: Swipes up to the top of entries with bottom-to-top green gradient bar.
-   * Appears above below entries; below entries shift down cleanly with Sr + 1.
+   * Added: Pops out cleanly at the top of entries with no green bar effect;
+   * below entries shift down smoothly with Sr + 1.
    */
   const triggerAdd = useCallback(
     (newRecord: T) => {
@@ -233,11 +233,11 @@ export function useRowAnimations<T extends { id: string | number }>({
 
       scheduleTimer(() => {
         setShiftDownBatchKey((cur) => (cur === animKey ? null : cur));
-      }, 580);
+      }, 380);
 
       scheduleTimer(() => {
         finishAnimation(strId);
-      }, 920);
+      }, 420);
     },
     [setItems, scheduleTimer, finishAnimation]
   );

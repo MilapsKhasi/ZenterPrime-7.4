@@ -300,35 +300,24 @@ body {
   }
 }
 
-@keyframes txAddGreenBarBTT {
+@keyframes txAddedPopOut {
   0% {
-    transform: scaleY(0);
-    opacity: 0.95;
-  }
-  52% {
-    transform: scaleY(1);
-    opacity: 0.95;
-  }
-  100% {
-    transform: scaleY(1);
+    transform: translateY(-10px) scale(0.975);
     opacity: 0;
   }
-}
-
-@keyframes txAddedSwipeUp {
-  0% {
-    transform: translateY(44px);
-    opacity: 0.25;
+  65% {
+    transform: translateY(1px) scale(1.006);
+    opacity: 1;
   }
   100% {
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
     opacity: 1;
   }
 }
 
 @keyframes txShiftDown {
   0% {
-    transform: translateY(-54px);
+    transform: translateY(-48px);
   }
   100% {
     transform: translateY(0);
@@ -496,35 +485,14 @@ tr.tx-row-shift-up {
 tr.tx-row-added {
   position: relative;
   z-index: 25 !important;
-  animation: txAddedSwipeUp 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
-}
-
-tr.tx-row-added > td {
-  background-color: #ffffff !important;
-}
-
-.dark tr.tx-row-added > td {
-  background-color: #0f172a !important;
+  transform-origin: center top;
+  animation: txAddedPopOut 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
 }
 
 tr.tx-row-shift-down {
   position: relative;
   z-index: 5 !important;
-  animation: txShiftDown 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
-}
-
-.tx-overlay-add-bar {
-  position: absolute;
-  inset: 0;
-  transform-origin: bottom center;
-  background: linear-gradient(
-    0deg,
-    rgba(16, 185, 129, 0.4) 0%,
-    rgba(16, 185, 129, 0.22) 68%,
-    rgba(52, 211, 153, 0.78) 97%,
-    rgba(16, 185, 129, 0) 100%
-  );
-  animation: txAddGreenBarBTT 880ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+  animation: txShiftDown 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -538,8 +506,7 @@ tr.tx-row-shift-down {
   .tx-overlay-reject-label,
   tr.tx-row-added,
   tr.tx-row-shift-down,
-  tr.tx-row-shift-up,
-  .tx-overlay-add-bar {
+  tr.tx-row-shift-up {
     animation-duration: 0.01ms !important;
   }
   tr.tx-row-deleting > td,

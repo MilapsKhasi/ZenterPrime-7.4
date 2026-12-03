@@ -157,11 +157,7 @@ export const TableAnimationOverlay: React.FC<TableAnimationOverlayProps> = ({
         }
 
         if (entry.type === 'add') {
-          return (
-            <div key={`${entry.id}-${entry.key}`} style={baseStyle}>
-              <div className="tx-overlay-add-bar" />
-            </div>
-          );
+          return null;
         }
 
         return null;

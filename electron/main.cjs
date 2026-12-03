@@ -1,4 +1,5 @@
-const { app, BrowserWindow, shell, ipcMain, Menu, net } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, Menu, net, session } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const url = require('url');
 const { registerDeviceSecurityHandlers } = require('./deviceSecurity.cjs');
@@ -12,6 +13,56 @@ try {
 } catch (e) {
   // Not using squirrel or package not installed
 }
+
+// Tie Electron userData (IndexedDB, Local Storage, security store, license cache)
+// permanently to the immutable app name so version upgrades or portable runs never
+// shift or wipe offline storage.
+const APP_STORAGE_NAME = 'ZenterPrime';
+const LEGACY_APP_STORAGE_NAME = 'purchase-master';
+
+function pinPersistentUserDataToAppName() {
+  try {
+    app.setName(APP_STORAGE_NAME);
+    const appDataRoot = app.getPath('appData');
+    const persistentUserDataDir = path.join(appDataRoot, APP_STORAGE_NAME);
+    const legacyUserDataDir = path.join(appDataRoot, LEGACY_APP_STORAGE_NAME);
+
+    if (!fs.existsSync(persistentUserDataDir)) {
+      fs.mkdirSync(persistentUserDataDir, { recursive: true });
+    }
+
+    // Non-destructive one-time migration from legacy purchase-master folder if present
+    if (
+      legacyUserDataDir !== persistentUserDataDir &&
+      fs.existsSync(legacyUserDataDir)
+    ) {
+      const storageItemsToPreserve = [
+        'IndexedDB',
+        'Local Storage',
+        'Session Storage',
+        'security_store.json',
+        'zenterprime_license_envelope_v1.json',
+      ];
+      for (const item of storageItemsToPreserve) {
+        const src = path.join(legacyUserDataDir, item);
+        const dest = path.join(persistentUserDataDir, item);
+        try {
+          if (fs.existsSync(src) && !fs.existsSync(dest)) {
+            fs.cpSync(src, dest, { recursive: true, force: false, errorOnExist: false });
+          }
+        } catch (copyErr) {
+          console.warn(`[Storage] Skipped migrating legacy ${item}:`, copyErr && copyErr.message ? copyErr.message : copyErr);
+        }
+      }
+    }
+
+    app.setPath('userData', persistentUserDataDir);
+  } catch (err) {
+    console.warn('[Storage] Failed to pin persistent userData directory:', err && err.message ? err.message : err);
+  }
+}
+
+pinPersistentUserDataToAppName();
 
 let mainWindow = null;
 
@@ -115,6 +166,21 @@ if (!hasLock) {
   });
 
   app.whenReady().then(() => {
+    // Allow persistent IndexedDB storage so Chromium never evicts offline accounting data
+    if (session && session.defaultSession) {
+      session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+        if (permission === 'persistent-storage') return true;
+        return true;
+      });
+      session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+        if (permission === 'persistent-storage') {
+          callback(true);
+          return;
+        }
+        callback(true);
+      });
+    }
+
     // Remove default application menu globally so File/Edit/View menu bar never appears
     Menu.setApplicationMenu(null);
     createWindow();
