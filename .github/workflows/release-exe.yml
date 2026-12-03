@@ -49,12 +49,13 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run build:exe
+        run: npm run build:exe -- --publish never
 
       - name: Publish GitHub Release with auto tag
         if: steps.meta.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ZenterPrime ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
