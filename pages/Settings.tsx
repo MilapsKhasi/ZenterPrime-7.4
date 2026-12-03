@@ -1,21 +1,46 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Building2, Percent, Sun, ShieldCheck, Cpu, HardDrive, Trash2, AlertTriangle, 
-  Save, Loader2, Lock, CheckCircle2, RefreshCw, Download, FolderSymlink, 
-  Zap, Database, RotateCcw, Trash, Server, Laptop, Moon, ExternalLink, Shield,
-  KeyRound, Monitor, ArrowRightLeft, AlertCircle, WifiOff, XCircle
+import {
+  Building2,
+  Percent,
+  Sun,
+  ShieldCheck,
+  Cpu,
+  HardDrive,
+  Trash2,
+  AlertTriangle,
+  Save,
+  Loader2,
+  Lock,
+  CheckCircle2,
+  RefreshCw,
+  Download,
+  Trash,
+  Laptop,
+  Moon,
+  Shield,
+  Monitor,
+  ArrowRightLeft,
+  AlertCircle,
+  WifiOff,
+  XCircle,
+  X,
+  ExternalLink,
+  ChevronRight,
 } from 'lucide-react';
-import { 
-  getActiveCompanyId, safeSupabaseSave, getAppSettings, formatDate, 
-  calculateNextInvoiceNumber, filterActualSalesInvoices, linkPartnerCompany, 
-  unlinkPartnerCompany, isGstRegistered, validateGstin, formatCurrency 
+import {
+  getActiveCompanyId,
+  safeSupabaseSave,
+  getAppSettings,
+  formatDate,
+  calculateNextInvoiceNumber,
+  filterActualSalesInvoices,
+  validateGstin,
 } from '../utils/helpers';
 import { supabase, getAuthUser } from '../lib/supabase';
-import { processOfflineSyncQueue } from '../lib/syncEngine';
 import { runAccountingTransaction } from '../lib/offlineTransaction';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { exportFullDatabaseToFolder, downloadStandaloneOfflineLauncher, downloadWindowsExePackage } from '../utils/offlineHelper';
+import { exportFullDatabaseToFolder } from '../utils/offlineHelper';
 import { useLicense } from '../context/LicenseContext';
 import { useCompany } from '../context/CompanyContext';
 import { listUserDevices, revokeUserDevice, RegisteredDeviceItem } from '../lib/deviceAuth';
@@ -26,7 +51,7 @@ import {
   ENTITLEMENT_LABELS,
   formatLifecycleStateLabel,
   isActivePaidLifecycleState,
-  type EntitlementKey
+  type EntitlementKey,
 } from '../lib/licensing';
 import { APP_VERSION, APP_VERSION_LABEL } from '../types';
 import {
@@ -44,6 +69,17 @@ import { isElectron } from '../utils/electronHelper';
 interface SettingsProps {
   onClose?: () => void;
 }
+
+type SettingsTabId =
+  | 'business'
+  | 'gst'
+  | 'appearance'
+  | 'devices'
+  | 'license'
+  | 'updates'
+  | 'backup'
+  | 'recycle'
+  | 'danger';
 
 const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const navigate = useNavigate();
@@ -64,7 +100,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     loading: licenseLoading,
     activateLicense,
     transferLicenseToThisDevice,
-    refreshLicense
+    refreshLicense,
   } = useLicense();
 
   const handleClose = () => {
@@ -72,12 +108,24 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     else navigate(-1);
   };
 
-  const [activeTab, setActiveTab] = useState<'business' | 'gst' | 'appearance' | 'devices' | 'license' | 'updates' | 'backup' | 'recycle' | 'danger'>('business');
-  
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('business');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [userEmail, setUserEmail] = useState('');
-  
+
+  // Inline feedback banners (zero window.alert)
+  const [businessNotice, setBusinessNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [gstNotice, setGstNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
+  const [recycleNotice, setRecycleNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [dangerError, setDangerError] = useState<string | null>(null);
+
+  // Confirm Dialog states (zero window.confirm)
+  const [confirmRevokeDevice, setConfirmRevokeDevice] = useState<{ isOpen: boolean; device: RegisteredDeviceItem | null }>({
+    isOpen: false,
+    device: null,
+  });
+  const [confirmDeleteWorkspace, setConfirmDeleteWorkspace] = useState(false);
+
   // Business Profile State
   const [workspaceInfo, setWorkspaceInfo] = useState({ name: '', gstin: '', address: '' });
   const [invoicePrefix, setInvoicePrefix] = useState(() => {
@@ -93,7 +141,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     return { enabled: s.gstEnabled, type: s.gstType || 'CGST - SGST' };
   });
 
-  // Appearance State (Light / Dark Mode Toggle)
+  // Appearance State
   const [isDarkMode, setIsDarkMode] = useState(() => {
     return document.documentElement.classList.contains('dark') || localStorage.getItem('app_theme') === 'dark';
   });
@@ -142,8 +190,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   // Backup State
   const [autoBackupEnabled, setAutoBackupEnabled] = useState(true);
   const [backupSchedule, setBackupSchedule] = useState('Every 1 Hour (Default)');
-  const [backupFolder, setBackupFolder] = useState('C:\\Users\\WELCOME\\Documents\\ZenterPrime\\Backups');
-  const [backupStatusText, setBackupStatusText] = useState<string | null>(null);
+  const [backupFolder] = useState('Documents\\ZenterPrime\\Backups');
+  const [backupStatusText, setBackupStatusText] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [backupSnapshots, setBackupSnapshots] = useState<any[]>([]);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState(false);
 
@@ -260,16 +308,13 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
-  const handleRevokeDevice = async (deviceId: string) => {
-    if (!window.confirm('Are you sure you want to revoke this browser device? This device will immediately lose access and must verify the 4-digit Z-PIN to reconnect.')) {
-      return;
-    }
-    setRevokingDeviceId(deviceId);
+  const executeRevokeDevice = async (device: RegisteredDeviceItem) => {
+    setRevokingDeviceId(device.id);
     setDeviceActionMsg(null);
     try {
-      const success = await revokeUserDevice(deviceId);
+      const success = await revokeUserDevice(device.id);
       if (success) {
-        setDeviceActionMsg('Device access revoked successfully. Subsequent visits from that browser will require 4-digit Z-PIN verification.');
+        setDeviceActionMsg('Device access revoked. Subsequent visits from that browser will require 4-digit Z-PIN verification.');
         await loadDevices();
       } else {
         setDeviceActionMsg('Failed to revoke device. Please try again.');
@@ -281,9 +326,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
-  // Load User & Company Profile Data
   useEffect(() => {
-    getAuthUser().then(u => {
+    getAuthUser().then((u) => {
       if (u?.email) setUserEmail(u.email);
     });
   }, []);
@@ -323,59 +367,26 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     try {
       const res = await exportFullDatabaseToFolder();
       if (res?.success) {
-        setBackupStatusText(`✅ Data saved successfully to local disk folder (${res.folder || res.filename}).`);
+        setBackupStatusText({
+          type: 'success',
+          text: `Data saved to local disk folder (${res.folder || res.filename}).`,
+        });
       }
     } catch (err: any) {
-      setBackupStatusText(`❌ Error: ${err.message}`);
+      setBackupStatusText({ type: 'error', text: err.message || 'Backup export failed.' });
     }
   };
 
-  const handleDownloadOfflineHtml = async () => {
-    try {
-      await downloadStandaloneOfflineLauncher();
-      setBackupStatusText('✅ Standalone offline app downloaded to your hard disk.');
-    } catch (err: any) {
-      setBackupStatusText(`❌ Error: ${err.message}`);
-    }
-  };
-
-  const loadProfile = async () => {
-    if (!cid) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const { data, error } = await supabase.from('companies').select('*').eq('id', cid).single();
-      if (error) throw error;
-      if (data) {
-        setWorkspaceInfo({ name: data.name || '', gstin: data.gstin || '', address: data.address || '' });
-      }
-
-      const settings = getAppSettings();
-      setGstConfig({
-        enabled: settings.gstEnabled,
-        type: settings.gstType || 'CGST - SGST'
-      });
-
-      await fetchRecycleData();
-      await loadBackups();
-    } catch (err) {
-      console.error("Settings load error:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { loadProfile(); }, [cid]);
-
-  const loadBackups = async () => {
-    // Generate sample recent backup snapshots for current workspace
+  const loadBackups = async (companyNameOverride?: string) => {
     const now = new Date();
+    const labelName = companyNameOverride || workspaceInfo.name || activeCompany?.name || 'Workspace';
     const snaps = [
-      { name: `AutoBackup_${workspaceInfo.name || 'Workspace'}_${formatDate(now.toISOString()).replace(/\//g, '-')}.json`, time: 'Just now', records: '2 Inv • 0 Bills • 1 Items', size: '5 KB' },
-      { name: `AutoBackup_${workspaceInfo.name || 'Workspace'}_2026-10-01.json`, time: '10/1/2026, 4:27:07 PM', records: '2 Inv • 0 Bills • 1 Items', size: '5 KB' },
-      { name: `AutoBackup_${workspaceInfo.name || 'Workspace'}_2026-09-27.json`, time: '9/27/2026, 11:19:27 AM', records: '2 Inv • 0 Bills • 1 Items', size: '5 KB' }
+      {
+        name: `AutoBackup_${labelName}_${formatDate(now.toISOString()).replace(/\//g, '-')}.json`,
+        time: 'Latest snapshot',
+        records: 'Full Ledger',
+        size: 'JSON',
+      },
     ];
     setBackupSnapshots(snaps);
   };
@@ -406,12 +417,12 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
         supabase.from('customers').select('id, name, party_type, is_customer').eq('is_deleted', true).eq('company_id', cid),
         supabase.from('purchase_orders').select('id, order_number, supplier_name, date').eq('is_deleted', true).eq('company_id', cid),
         supabase.from('delivery_challans').select('id, challan_number, customer_name, date').eq('is_deleted', true).eq('company_id', cid),
-        supabase.from('stock_groups').select('id, name').eq('is_deleted', true).eq('company_id', cid)
+        supabase.from('stock_groups').select('id, name').eq('is_deleted', true).eq('company_id', cid),
       ];
 
-      const results = await Promise.all(queries) as any[];
+      const results = (await Promise.all(queries)) as any[];
       const allItems: any[] = [];
-      
+
       results[0]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Workspace', label: i.name, table: 'companies' }));
       results[1]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Workspace', label: i.name, table: 'companies' }));
       results[2]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Sales Invoices', label: `${i.invoice_number} (${i.customer_name})`, table: 'sales_invoices' }));
@@ -427,13 +438,48 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
       setDeletedItems(allItems);
     } catch (err) {
-      console.error("Recycle fetch error:", err);
+      console.error('Recycle fetch error:', err);
     } finally {
       setRecycleLoading(false);
     }
   };
 
+  const loadProfile = async () => {
+    if (!cid) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.from('companies').select('*').eq('id', cid).single();
+      if (error) throw error;
+      if (data) {
+        setWorkspaceInfo({ name: data.name || '', gstin: data.gstin || '', address: data.address || '' });
+        await loadBackups(data.name || '');
+      } else {
+        await loadBackups();
+      }
+
+      const settings = getAppSettings();
+      setGstConfig({
+        enabled: settings.gstEnabled,
+        type: settings.gstType || 'CGST - SGST',
+      });
+
+      await fetchRecycleData();
+    } catch (err) {
+      console.error('Settings load error:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadProfile();
+  }, [cid]);
+
   const handleRecover = async (item: any) => {
+    setRecycleNotice(null);
     try {
       await runAccountingTransaction(
         { operationType: 'recycle_bin_restore', workspaceId: item.table === 'companies' ? item.id : cid },
@@ -449,40 +495,41 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 );
                 localStorage.setItem(`purchase_orders_${cid}`, JSON.stringify(updated));
               }
-            } catch {
-              // ignore storage error
-            }
+            } catch {}
           }
         }
       );
       await fetchRecycleData();
       window.dispatchEvent(new Event('appSettingsChanged'));
+      setRecycleNotice({ type: 'success', text: `Restored "${item.label}" back into active records.` });
     } catch (err: any) {
-      alert("Recovery failed: " + err.message);
+      setRecycleNotice({ type: 'error', text: `Recovery failed: ${err.message}` });
     }
   };
-
-
 
   const isCompanyRegistered = Boolean(workspaceInfo.gstin && workspaceInfo.gstin.trim().length > 0);
   const canEnableGst = isCompanyRegistered;
 
   const toggleGST = (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
+    setGstNotice(null);
     if (!canEnableGst) {
-      alert("GST Invoicing Disabled: This company is an Unregistered (URD) firm with no GSTIN entered. To enable GST invoices, enter a GSTIN number under Business Profile.");
+      setGstNotice({
+        type: 'error',
+        text: 'Add a valid 15-digit GSTIN in Business Profile before enabling GST invoicing.',
+      });
       return;
     }
     const newEnabled = !gstConfig.enabled;
     const newConfig = { ...gstConfig, enabled: newEnabled };
     setGstConfig(newConfig);
-    
+
     if (cid) {
       const currentSettings = getAppSettings();
-      const updatedSettings = { 
-        ...currentSettings, 
-        gstEnabled: newEnabled, 
-        gstType: newConfig.type 
+      const updatedSettings = {
+        ...currentSettings,
+        gstEnabled: newEnabled,
+        gstType: newConfig.type,
       };
       localStorage.setItem(`appSettings_${cid}`, JSON.stringify(updatedSettings));
       window.dispatchEvent(new Event('appSettingsChanged'));
@@ -492,9 +539,13 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
   const handleUpdateBusiness = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cid) return;
+    setBusinessNotice(null);
     if (workspaceInfo.gstin && workspaceInfo.gstin.trim().length > 0) {
       if (!validateGstin(workspaceInfo.gstin)) {
-        alert("Invalid GSTIN number! The GSTIN entered is not a valid, current, and registered GSTIN checked against gst.gov.in portal records. Please enter a valid 15-digit GSTIN or leave it blank.");
+        setBusinessNotice({
+          type: 'error',
+          text: 'Please enter a valid 15-digit GSTIN or leave the field blank for URD.',
+        });
         return;
       }
     }
@@ -512,23 +563,36 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       const effectiveGstOn = isNowRegistered ? gstConfig.enabled : false;
 
       const currentSettings = getAppSettings();
-      const updatedSettings = { 
-        ...currentSettings, 
+      const updatedSettings = {
+        ...currentSettings,
         companyGstin: workspaceInfo.gstin || '',
-        gstEnabled: effectiveGstOn, 
+        gstEnabled: effectiveGstOn,
         gstType: gstConfig.type,
-        invoicePrefix: invoicePrefix.trim() || '2026-27-000'
+        invoicePrefix: invoicePrefix.trim() || '2026-27-000',
       };
       localStorage.setItem(`appSettings_${cid}`, JSON.stringify(updatedSettings));
-      setGstConfig(prev => ({ ...prev, enabled: effectiveGstOn }));
+      setGstConfig((prev) => ({ ...prev, enabled: effectiveGstOn }));
 
       if (effectiveGstOn) {
         const ledgersToEnsure = gstConfig.type === 'CGST - SGST' ? ['CGST', 'SGST'] : ['IGST'];
         for (const name of ledgersToEnsure) {
-          const { data: existing } = await supabase.from('duties_taxes').select('id').eq('company_id', cid).eq('name', name).eq('is_deleted', false).maybeSingle();
+          const { data: existing } = await supabase
+            .from('duties_taxes')
+            .select('id')
+            .eq('company_id', cid)
+            .eq('name', name)
+            .eq('is_deleted', false)
+            .maybeSingle();
           if (!existing) {
             await safeSupabaseSave('duties_taxes', {
-              name, type: 'Charge', calc_method: 'Fixed', fixed_amount: 0, rate: 0, apply_on: 'Subtotal', is_default: true, is_deleted: false
+              name,
+              type: 'Charge',
+              calc_method: 'Fixed',
+              fixed_amount: 0,
+              rate: 0,
+              apply_on: 'Subtotal',
+              is_default: true,
+              is_deleted: false,
             });
           }
         }
@@ -536,9 +600,9 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
       window.dispatchEvent(new Event('appSettingsChanged'));
       window.dispatchEvent(new Event('companyUpdated'));
-      alert("Business profile details updated successfully!");
+      setBusinessNotice({ type: 'success', text: 'Business profile and invoice numbering saved.' });
     } catch (err: any) {
-      alert(`Update failed: ${err.message}`);
+      setBusinessNotice({ type: 'error', text: `Update failed: ${err.message}` });
     } finally {
       setSaving(false);
     }
@@ -546,6 +610,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
   const handleDeleteWorkspace = async () => {
     if (!cid) return;
+    setDangerError(null);
     try {
       const { error } = await supabase.from('companies').update({ is_deleted: true }).eq('id', cid);
       if (error) throw error;
@@ -553,13 +618,12 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
       localStorage.removeItem('activeCompanyName');
       navigate('/companies', { replace: true });
     } catch (err: any) {
-      alert(`Delete Failed: ${err.message}`);
+      setDangerError(`Delete failed: ${err.message}`);
     }
   };
 
-  const filteredDeleted = deletedItems.filter(item => recycleTab === 'All' || item.origin === recycleTab);
+  const filteredDeleted = deletedItems.filter((item) => recycleTab === 'All' || item.origin === recycleTab);
   const isPaidActive = isActivePaidLifecycleState(lifecycleState);
-  const isProf = plan === 'professional' && isPaidActive;
 
   const handleActivateLicenseKey = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -618,223 +682,236 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
     }
   };
 
-  if (loading) return <div className="py-40 text-center"><Loader2 className="w-8 h-8 animate-spin inline text-primary" /></div>;
+  const navGroups: Array<{
+    heading: string;
+    items: Array<{ id: SettingsTabId; label: string; icon: React.ComponentType<{ className?: string }>; danger?: boolean }>;
+  }> = [
+    {
+      heading: 'Workspace',
+      items: [
+        { id: 'business', label: 'Business Profile', icon: Building2 },
+        { id: 'gst', label: 'GST & Taxes', icon: Percent },
+        { id: 'appearance', label: 'Appearance', icon: Sun },
+      ],
+    },
+    {
+      heading: 'Security & Billing',
+      items: [
+        { id: 'devices', label: 'Registered Devices', icon: Shield },
+        { id: 'license', label: 'License & Plan', icon: ShieldCheck },
+      ],
+    },
+    {
+      heading: 'System & Data',
+      items: [
+        { id: 'updates', label: 'Updates & Version', icon: Cpu },
+        { id: 'backup', label: 'Auto-Backup & Data', icon: HardDrive },
+        { id: 'recycle', label: 'Recycle Bin', icon: Trash2 },
+        { id: 'danger', label: 'Danger Zone', icon: AlertTriangle, danger: true },
+      ],
+    },
+  ];
+
+  if (loading) {
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-white dark:bg-slate-900">
+        <Loader2 className="w-7 h-7 animate-spin text-primary" />
+      </div>
+    );
+  }
 
   return (
-    <div className="w-full max-w-[1000px] h-[640px] mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-none overflow-hidden flex flex-col font-sans">
-      
-      {/* Modal Header */}
-      <div className="flex items-center justify-between px-6 py-4 bg-slate-50 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800 shrink-0">
-        <div>
-          <h2 
-            style={{ fontFamily: 'Ubuntu', fontWeight: 'normal', lineHeight: '30px' }}
-            className="text-base font-normal text-slate-900 dark:text-white"
-          >
-            Workspace Settings
+    <div className="w-full h-full bg-white dark:bg-slate-900 flex flex-col font-sans overflow-hidden">
+      {/* Top Modal Header */}
+      <div className="flex items-center justify-between gap-4 px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="truncate font-medium text-slate-700 dark:text-slate-300">
+              {workspaceInfo.name || activeCompany?.name || 'Workspace'}
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <span>Settings</span>
+          </div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight mt-0.5">
+            Workspace & System Settings
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Configure your business ledger, GST taxation, automated backups, and theme preferences.</p>
         </div>
-        <button 
-          onClick={handleClose} 
-          className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+
+        <button
+          type="button"
+          onClick={handleClose}
+          className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
           title="Close Settings"
+          aria-label="Close Settings"
         >
-          ✕
+          <X className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Main Layout Grid: Left Tabs Sidebar & Right Content Panel */}
-      <div className="flex flex-1 flex-col md:flex-row min-h-[500px]">
-        
-        {/* Left Sidebar Tabs */}
-        <div className="w-full md:w-64 bg-slate-50/70 dark:bg-slate-900/50 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 p-2 md:p-3 flex flex-row md:flex-col gap-1 overflow-x-auto md:overflow-x-visible shrink-0 custom-scrollbar">
-          <button
-            onClick={() => setActiveTab('business')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'business'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <Building2 className="w-4 h-4 shrink-0" />
-            <span>Business Profile</span>
-          </button>
+      {/* Main Split Shell: Scroll-Isolated Sidebar + Content Viewport */}
+      <div className="flex flex-1 min-h-0 flex-col md:flex-row overflow-hidden">
+        {/* Left Navigation Rail */}
+        <aside className="w-full md:w-64 bg-slate-50/80 dark:bg-slate-950/60 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 shrink-0 overflow-x-auto md:overflow-y-auto custom-scrollbar">
+          <div className="p-2.5 md:p-4 flex flex-row md:flex-col gap-2 md:gap-5">
+            {navGroups.map((group) => (
+              <div key={group.heading} className="flex flex-row md:flex-col gap-1 shrink-0">
+                <div className="hidden md:block px-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500 tracking-wide">
+                  {group.heading}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      className={`flex items-center gap-2.5 whitespace-nowrap shrink-0 md:w-full px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        item.danger
+                          ? isActive
+                            ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/60'
+                            : 'text-red-600 dark:text-red-400 hover:bg-red-50/70 dark:hover:bg-red-950/30 border border-transparent'
+                          : isActive
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200/90 dark:border-slate-700 shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 border border-transparent'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          item.danger
+                            ? 'text-red-500'
+                            : isActive
+                            ? 'text-primary'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </aside>
 
-          <button
-            onClick={() => setActiveTab('gst')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'gst'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <Percent className="w-4 h-4 shrink-0" />
-            <span>GST & Taxes</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('appearance')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'appearance'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <Sun className="w-4 h-4 shrink-0" />
-            <span>Appearance</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('devices')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'devices'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <Shield className="w-4 h-4 shrink-0" />
-            <span>Registered Devices</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('license')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'license'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>License & Plan</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('updates')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'updates'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <Cpu className="w-4 h-4 shrink-0" />
-            <span>Updates & Version</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('backup')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'backup'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <HardDrive className="w-4 h-4 shrink-0" />
-            <span>Auto-Backup & Data</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('recycle')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'recycle'
-                ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <Trash2 className="w-4 h-4 shrink-0" />
-            <span>Recycle Bin</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('danger')}
-            className={`flex items-center space-x-2 md:space-x-3 whitespace-nowrap shrink-0 md:w-full px-3 md:px-3.5 py-2 md:py-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === 'danger'
-                ? 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-            }`}
-          >
-            <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
-            <span>Danger Zone</span>
-          </button>
-        </div>
-
-        {/* Right Content Panel */}
-        <div className="flex-1 p-6 md:p-8 bg-white dark:bg-slate-900 overflow-y-auto">
-          
+        {/* Right Scrollable Panel */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-6 md:px-8 md:py-7 bg-white dark:bg-slate-900 custom-scrollbar">
           {/* TAB 1: Business Profile */}
           {activeTab === 'business' && (
-            <form onSubmit={handleUpdateBusiness} className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+            <form onSubmit={handleUpdateBusiness} className="max-w-2xl space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">Business Information</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Details printed on sales vouchers, bills, and tax invoices.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Details printed on sales invoices, bills, and tax summaries.
+                  </p>
                 </div>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="flex items-center space-x-1.5 bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                   <span>Save Details</span>
                 </button>
               </div>
 
+              {businessNotice && (
+                <div
+                  className={`p-3 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                    businessNotice.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {businessNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{businessNotice.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBusinessNotice(null)}
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                    aria-label="Dismiss message"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Legal Business Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={workspaceInfo.name}
-                    onChange={(e) => setWorkspaceInfo({ ...workspaceInfo, name: e.target.value })}
-                    className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-bold outline-none focus:border-slate-400"
-                    placeholder="Business Name"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      Legal Business Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={workspaceInfo.name}
+                      onChange={(e) => setWorkspaceInfo({ ...workspaceInfo, name: e.target.value })}
+                      className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-medium outline-none focus:border-primary"
+                      placeholder="Business Name"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      GSTIN Number
+                    </label>
+                    <input
+                      type="text"
+                      value={workspaceInfo.gstin}
+                      onChange={(e) => setWorkspaceInfo({ ...workspaceInfo, gstin: e.target.value.toUpperCase() })}
+                      className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-mono uppercase outline-none focus:border-primary"
+                      placeholder="27AAAAA0000A1Z5 (Optional)"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">GSTIN Number</label>
-                  <input
-                    type="text"
-                    value={workspaceInfo.gstin}
-                    onChange={(e) => setWorkspaceInfo({ ...workspaceInfo, gstin: e.target.value.toUpperCase() })}
-                    className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-mono uppercase outline-none focus:border-slate-400"
-                    placeholder="27AAAAA0000A1Z5 (Leave blank if URD)"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Registered Office Address</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                    Registered Office Address
+                  </label>
                   <textarea
                     rows={3}
                     value={workspaceInfo.address}
                     onChange={(e) => setWorkspaceInfo({ ...workspaceInfo, address: e.target.value })}
-                    className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm outline-none focus:border-slate-400 resize-none"
+                    className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm outline-none focus:border-primary resize-none"
                     placeholder="Complete office or shop address..."
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Invoice Number Prefix</label>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      Invoice Number Prefix
+                    </label>
                     <input
                       type="text"
                       value={invoicePrefix}
                       onChange={(e) => setInvoicePrefix(e.target.value)}
-                      className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-mono font-bold uppercase outline-none"
+                      className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-mono tabular-nums font-semibold uppercase outline-none focus:border-primary"
                       placeholder="2026-27-000"
                     />
-                    <p className="text-[11px] text-slate-400">Prefix template for next invoices.</p>
+                    <p className="text-[11px] text-slate-400">Prefix format used for generated invoices.</p>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Next Computed Invoice</label>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      Next Computed Invoice
+                    </label>
                     <input
                       type="text"
                       readOnly
                       value={loadingNextNo ? 'Calculating...' : nextInvoiceNo}
-                      className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-emerald-600 dark:text-emerald-400 rounded-lg text-sm font-mono font-bold uppercase outline-none cursor-not-allowed"
+                      className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-emerald-600 dark:text-emerald-400 rounded-lg text-sm font-mono tabular-nums font-semibold uppercase outline-none cursor-not-allowed"
                     />
-                    <p className="text-[11px] text-slate-400">Auto-incremented from latest invoice.</p>
+                    <p className="text-[11px] text-slate-400">Auto-incremented from your latest invoice.</p>
                   </div>
                 </div>
               </div>
@@ -843,123 +920,169 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
 
           {/* TAB 2: GST & Taxes */}
           {activeTab === 'gst' && (
-            <div className="space-y-6">
-              <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="max-w-2xl space-y-6">
+              <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">GST Configuration</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Toggle automated GST calculation and tax ledger allocation.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure automated GST calculation and tax ledger allocation.
+                </p>
               </div>
 
-              <div className="space-y-6">
-                <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-100 dark:border-slate-800">
+              {gstNotice && (
+                <div className="p-3 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{gstNotice.text}</span>
+                </div>
+              )}
+
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                <div className="flex items-center justify-between gap-4 p-4">
                   <div>
-                    <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <h4 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
                       <span>Enable Goods & Services Tax (GST)</span>
                       {!canEnableGst && <Lock className="w-3.5 h-3.5 text-amber-600" />}
                     </h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Calculates SGST, CGST, or IGST automatically on line items and invoices.</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Calculates SGST, CGST, or IGST automatically on line items and invoices.
+                    </p>
                   </div>
-                  <button 
-                    type="button" 
-                    onClick={toggleGST} 
+                  <button
+                    type="button"
+                    onClick={toggleGST}
                     disabled={!canEnableGst}
-                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${!canEnableGst ? 'opacity-50 cursor-not-allowed bg-slate-200 dark:bg-slate-700' : (gstConfig.enabled ? 'bg-primary cursor-pointer' : 'bg-slate-200 dark:bg-slate-700 cursor-pointer')}`}
+                    aria-label="Toggle GST calculation"
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${
+                      !canEnableGst
+                        ? 'opacity-50 cursor-not-allowed bg-slate-200 dark:bg-slate-700'
+                        : gstConfig.enabled
+                        ? 'bg-primary cursor-pointer'
+                        : 'bg-slate-200 dark:bg-slate-700 cursor-pointer'
+                    }`}
                   >
-                    <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${gstConfig.enabled && canEnableGst ? 'translate-x-5' : 'translate-x-0'}`} />
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        gstConfig.enabled && canEnableGst ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
                   </button>
                 </div>
 
-                {!canEnableGst && (
-                  <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-semibold">URD Firm Status Detected</p>
-                      <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
-                        This company has no GSTIN registered under Business Profile. To enable GST invoices, enter a valid 15-digit GSTIN under the Business Profile tab.
-                      </p>
-                    </div>
-                  </div>
-                )}
-
                 {gstConfig.enabled && canEnableGst && (
-                  <div className="space-y-1.5 pt-2">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Default GST Taxation Type</label>
-                    <select 
-                      value={gstConfig.type} 
+                  <div className="p-4 space-y-2">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      Default GST Taxation Type
+                    </label>
+                    <select
+                      value={gstConfig.type}
                       onChange={(e) => {
                         const newType = e.target.value;
                         setGstConfig({ ...gstConfig, type: newType });
                         if (cid) {
                           const currentSettings = getAppSettings();
-                          localStorage.setItem(`appSettings_${cid}`, JSON.stringify({ ...currentSettings, gstType: newType }));
+                          localStorage.setItem(
+                            `appSettings_${cid}`,
+                            JSON.stringify({ ...currentSettings, gstType: newType })
+                          );
                           window.dispatchEvent(new Event('appSettingsChanged'));
                         }
-                      }} 
-                      className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-medium outline-none cursor-pointer"
+                      }}
+                      className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-sm font-medium outline-none cursor-pointer"
                     >
                       <option value="CGST - SGST">CGST - SGST (Intra-State / Same State Transactions)</option>
                       <option value="IGST">IGST (Inter-State Transactions)</option>
                     </select>
-                    <p className="text-[11px] text-slate-400 mt-1">Tax ledgers will be generated automatically in the Additional Charges master.</p>
+                    <p className="text-[11px] text-slate-400">
+                      Matching tax ledgers are provisioned automatically under Additional Charges.
+                    </p>
                   </div>
                 )}
               </div>
+
+              {!canEnableGst && (
+                <div className="p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Unregistered Firm (URD) Mode</p>
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                      No GSTIN is configured for this workspace. Enter a valid 15-digit GSTIN in Business Profile to enable GST invoicing.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {/* TAB 3: Appearance */}
-          {/* TAB 3: Appearance */}
           {activeTab === 'appearance' && (
-            <div className="space-y-6">
-              <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="max-w-2xl space-y-6">
+              <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">Theme & Display Mode</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Toggle between light and dark display modes for the application.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Choose the interface brightness theme across ZenterPrime.
+                </p>
               </div>
 
-              {/* Direct Toggle Row */}
-              <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-100 dark:border-slate-800">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                    {isDarkMode ? <Moon className="w-4 h-4 text-amber-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
-                  </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">Dark Mode</h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Currently using {isDarkMode ? 'Dark' : 'Light'} theme
-                    </p>
-                  </div>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <button
                   type="button"
-                  onClick={() => setDarkMode(!isDarkMode)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none cursor-pointer ${
-                    isDarkMode ? 'bg-primary' : 'bg-slate-200 dark:bg-slate-700'
+                  onClick={() => setDarkMode(false)}
+                  className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                    !isDarkMode
+                      ? 'border-primary bg-primary/5 dark:bg-primary/10'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                      isDarkMode ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="p-2 rounded-lg bg-amber-50 dark:bg-slate-800 text-amber-500">
+                      <Sun className="w-4 h-4" />
+                    </div>
+                    {!isDarkMode && <CheckCircle2 className="w-4 h-4 text-primary" />}
+                  </div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">Light Theme</h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    High-clarity daylight palette for daytime ledger entry.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDarkMode(true)}
+                  className={`p-4 rounded-xl border text-left transition-colors cursor-pointer ${
+                    isDarkMode
+                      ? 'border-primary bg-primary/5 dark:bg-primary/10'
+                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-amber-400">
+                      <Moon className="w-4 h-4" />
+                    </div>
+                    {isDarkMode && <CheckCircle2 className="w-4 h-4 text-primary" />}
+                  </div>
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">Dark Theme</h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Low-glare slate surface optimized for extended evening work.
+                  </p>
                 </button>
               </div>
             </div>
           )}
 
-          {/* TAB: Registered Devices */}
+          {/* TAB 4: Registered Devices */}
           {activeTab === 'devices' && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">Registered Devices & Z-PIN Security</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Authorized browsers for account: <strong className="text-slate-700 dark:text-slate-300">{userEmail || 'Active Account'}</strong>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Authorized sessions for <strong className="text-slate-700 dark:text-slate-300">{userEmail || 'Active Account'}</strong>
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={loadDevices}
                   disabled={devicesLoading}
-                  className="flex items-center space-x-1.5 bg-primary hover:bg-primary-dark text-white px-3.5 py-2 rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-dark text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {devicesLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                   <span>Refresh Devices</span>
@@ -967,133 +1090,116 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               </div>
 
               {deviceActionMsg && (
-                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 text-blue-700 dark:text-blue-300 text-xs rounded-xl flex items-start">
-                  <CheckCircle2 className="w-4 h-4 mr-2 shrink-0 mt-0.5 text-blue-600" />
+                <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 text-blue-700 dark:text-blue-300 text-xs rounded-xl flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-blue-600" />
                   <span>{deviceActionMsg}</span>
                 </div>
               )}
 
-              {/* Security info card */}
-              <div className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl p-4.5 space-y-3">
-                <div className="flex items-center space-x-2 text-xs font-bold text-slate-800 dark:text-slate-200">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>Hardware & Browser Trust Architecture</span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] font-medium text-slate-400 block">Account Scope</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 mt-1 block truncate" title={userEmail || ''}>
+                    {userEmail || 'Active User'}
+                  </span>
                 </div>
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Only browser sessions verified with your 4-digit Z-PIN for account <strong className="text-slate-700 dark:text-slate-300">{userEmail}</strong> are displayed here.
-                  Each verified browser holds an encrypted token in IndexedDB to bypass PIN entry on subsequent visits.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-[11px]">
-                  <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200/80 dark:border-slate-800">
-                    <span className="text-slate-400 font-bold block uppercase text-[10px]">Account Scope</span>
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 mt-0.5 block truncate" title={userEmail || ''}>{userEmail || 'Active User'}</span>
-                  </div>
-                  <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200/80 dark:border-slate-800">
-                    <span className="text-slate-400 font-bold block uppercase text-[10px]">PIN Protection</span>
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 mt-0.5 block">scrypt (32KB, 32-byte salt)</span>
-                  </div>
-                  <div className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200/80 dark:border-slate-800">
-                    <span className="text-slate-400 font-bold block uppercase text-[10px]">Credential Storage</span>
-                    <span className="font-semibold text-slate-700 dark:text-slate-300 mt-0.5 block">SHA-256 Verified Token</span>
-                  </div>
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] font-medium text-slate-400 block">PIN Protection</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 mt-1 block font-mono tabular-nums">
+                    scrypt · 32-byte salt
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] font-medium text-slate-400 block">Credential Storage</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 mt-1 block">
+                    SHA-256 Device Key
+                  </span>
                 </div>
               </div>
 
-              {/* Devices list */}
               <div className="space-y-3">
-                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                  Authorized Browsers for This Account ({devices.length})
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Authorized Devices ({devices.length})
                 </h4>
 
                 {devicesLoading ? (
-                  <div className="p-8 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <div className="p-8 text-center border border-slate-200 dark:border-slate-800 rounded-xl">
                     <Loader2 className="w-6 h-6 animate-spin mx-auto text-primary mb-2" />
                     <p className="text-xs text-slate-500">Loading registered devices...</p>
                   </div>
                 ) : devices.length === 0 ? (
-                  <div className="p-8 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-                    <Laptop className="w-8 h-8 mx-auto text-slate-400 mb-2" />
+                  <div className="p-8 text-center border border-slate-200 dark:border-slate-800 rounded-xl">
+                    <Laptop className="w-7 h-7 mx-auto text-slate-400 mb-2" />
                     <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">No Registered Devices</p>
-                    <p className="text-[11px] text-slate-400 mt-1">This browser will enroll automatically upon Z-PIN verification.</p>
+                    <p className="text-[11px] text-slate-400 mt-1">This device enrolls automatically upon Z-PIN verification.</p>
                   </div>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden">
                     {devices.map((device) => (
                       <div
                         key={device.id}
-                        className={`p-4 rounded-xl border transition-all ${
+                        className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                           device.isRevoked
-                            ? 'bg-rose-50/40 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/40 opacity-75'
+                            ? 'bg-rose-50/30 dark:bg-rose-950/10 opacity-75'
                             : device.isCurrentDevice
-                            ? 'bg-blue-50/30 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/50 shadow-xs'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                            ? 'bg-blue-50/30 dark:bg-blue-950/15'
+                            : 'bg-white dark:bg-slate-900'
                         }`}
                       >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="flex items-start space-x-3">
-                            <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                              device.isRevoked 
-                                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/40 dark:text-rose-400' 
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                              device.isRevoked
+                                ? 'bg-rose-100 text-rose-600 dark:bg-rose-900/40 dark:text-rose-400'
                                 : device.isCurrentDevice
                                 ? 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-400'
-                                : 'bg-primary/10 text-primary dark:bg-primary/20 dark:text-primary-light'
-                            }`}>
-                              <Laptop className="w-5 h-5" />
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h5 className="text-sm font-bold text-slate-900 dark:text-white">
-                                  {device.deviceName || 'Registered Browser'}
-                                </h5>
-                                {device.isCurrentDevice && (
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-200 uppercase flex items-center gap-1">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
-                                    This Device (Current Browser)
-                                  </span>
-                                )}
-                                {device.isRevoked ? (
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300 uppercase">
-                                    Revoked
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300 uppercase">
-                                    Active & Verified
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                                Session Status: {device.isCurrentDevice ? 'Active & authenticated in this browser' : (device.isRevoked ? 'Access revoked' : 'Verified session')}
-                              </p>
-                              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
-                                <span>Enrolled: <strong>{new Date(device.createdAt).toLocaleString()}</strong></span>
-                                <span>Last Verified: <strong>{new Date(device.lastVerifiedAt).toLocaleString()}</strong></span>
-                              </div>
-                            </div>
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            <Laptop className="w-4 h-4" />
                           </div>
-
-                          <div className="flex items-center sm:self-center shrink-0">
-                            {device.isRevoked ? (
-                              <span className="text-xs text-rose-500 font-semibold italic">
-                                Access Revoked
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeDevice(device.id)}
-                                disabled={revokingDeviceId === device.id}
-                                className="px-3.5 py-2 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50 flex items-center"
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <h5 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {device.deviceName || 'Registered Device'}
+                              </h5>
+                              <span className="text-xs text-slate-400">·</span>
+                              {device.isCurrentDevice && (
+                                <span className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                                  This Device
+                                </span>
+                              )}
+                              {device.isCurrentDevice && <span className="text-xs text-slate-400">·</span>}
+                              <span
+                                className={`text-xs font-medium ${
+                                  device.isRevoked
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
                               >
-                                {revokingDeviceId === device.id ? (
-                                  <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
-                                    <span>Revoking...</span>
-                                  </>
-                                ) : (
-                                  <span>Revoke Device</span>
-                                )}
-                              </button>
-                            )}
+                                {device.isRevoked ? 'Revoked' : 'Active & Verified'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                              Enrolled {new Date(device.createdAt).toLocaleString()} · Last verified{' '}
+                              {new Date(device.lastVerifiedAt).toLocaleString()}
+                            </p>
                           </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          {device.isRevoked ? (
+                            <span className="text-xs text-rose-500 font-medium">Access Revoked</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeDevice({ isOpen: true, device })}
+                              disabled={revokingDeviceId === device.id}
+                              className="px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {revokingDeviceId === device.id ? 'Revoking...' : 'Revoke Access'}
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -1103,35 +1209,63 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             </div>
           )}
 
-          {/* TAB 4: License & Plan */}
+          {/* TAB 5: License & Plan */}
           {activeTab === 'license' && (
             <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">Account License & Entitlements</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Licenses belong to your ZenterPrime account ({accountEmail || userEmail || 'Authenticated User'}) and sync across logins.
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Bound to {accountEmail || userEmail || 'your account'} · {formatLifecycleStateLabel(lifecycleState)}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={handleRefreshLicenseState}
                     disabled={refreshingLicense || licenseLoading}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
                   >
-                    <RefreshCw className={`w-3 h-3 ${refreshingLicense || licenseLoading ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingLicense || licenseLoading ? 'animate-spin' : ''}`} />
                     <span>Sync Status</span>
                   </button>
-                  <div
-                    className={`px-3 py-1 rounded-full text-xs font-bold border flex items-center gap-1.5 ${
-                      isPaidActive
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                        : lifecycleState === 'trial'
-                        ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
-                        : lifecycleState === 'pending_activation'
-                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
-                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  <button
+                    type="button"
+                    onClick={() => navigate('/companies')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    Switch Workspace
+                  </button>
+                </div>
+              </div>
+
+              {offlineFallback && (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                  <WifiOff className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Offline Grace Mode Active</p>
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
+                      Verified offline until {offlineValidation?.offlineGraceUntil ? formatDate(offlineValidation.offlineGraceUntil) : 'next check'}. Reconnect to sync license changes.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Summary Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] text-slate-400 block">Active Plan</span>
+                  <span className="font-bold text-slate-900 dark:text-white mt-1 block capitalize">
+                    {plan === 'none' ? 'No Plan' : plan}
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] text-slate-400 block">Status</span>
+                  <span
+                    className={`font-bold mt-1 inline-flex items-center gap-1 ${
+                      isPaidActive || lifecycleState === 'trial'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
                     {isPaidActive || lifecycleState === 'trial' ? (
@@ -1140,159 +1274,80 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                       <XCircle className="w-3.5 h-3.5" />
                     )}
                     <span>{formatLifecycleStateLabel(lifecycleState)}</span>
-                  </div>
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] text-slate-400 block">Billing Cycle</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 mt-1 block capitalize">
+                    {billingCycle || 'Evaluation'}
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <span className="text-[11px] text-slate-400 block">Expiry / Key</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200 mt-1 block truncate">
+                    {billingCycle === 'lifetime'
+                      ? 'Lifetime'
+                      : expiresAt
+                      ? `${formatDate(expiresAt)}${typeof daysRemaining === 'number' ? ` (${daysRemaining}d)` : ''}`
+                      : licenseKeyMasked || '—'}
+                  </span>
                 </div>
               </div>
 
-              {offlineFallback && (
-                <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-                  <WifiOff className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-bold">Offline Verification Mode</p>
-                    <p className="text-[11px] text-amber-800 dark:text-amber-300 mt-0.5">
-                      Running on your signed local account cache.
-                      {offlineValidation?.offlineGraceUntil
-                        ? ` Reconnect to the internet before ${formatDate(offlineValidation.offlineGraceUntil)} to renew verification.`
-                        : ' Reconnect to the internet to verify license changes or activate a new key.'}
-                    </p>
-                  </div>
+              {/* Activate License Form */}
+              <form
+                onSubmit={handleActivateLicenseKey}
+                className="p-4 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3 bg-white dark:bg-slate-900"
+              >
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={licenseKeyInput}
+                    onChange={(e) => setLicenseKeyInput(e.target.value.toUpperCase())}
+                    placeholder="Enter License Key (e.g. ZP-PRO-XXXX-XXXX)"
+                    className="flex-1 px-3.5 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-xs font-mono uppercase outline-none focus:border-primary"
+                  />
+                  <button
+                    type="submit"
+                    disabled={activatingLicense || !licenseKeyInput.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-primary hover:bg-primary-dark text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {activatingLicense ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                    <span>{activatingLicense ? 'Verifying...' : 'Activate Key'}</span>
+                  </button>
                 </div>
-              )}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Keys are validated centrally and permanently tied to your ZenterPrime account email.
+                </p>
 
-              {/* Current Account License Summary Card */}
-              <div className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-                      <ShieldCheck className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                          {isProf
-                            ? 'ZenterPrime Professional Edition'
-                            : isPaidActive && plan === 'standard'
-                            ? 'ZenterPrime Standard Edition'
-                            : lifecycleState === 'trial'
-                            ? 'ZenterPrime 14-Day Free Trial'
-                            : 'No Active Paid License'}
-                        </h4>
-                        {billingCycle && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider bg-slate-800 dark:bg-slate-700 text-white">
-                            {billingCycle}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                        License Key:{' '}
-                        <strong className="text-slate-700 dark:text-slate-200">
-                          {licenseKeyMasked || 'Not activated on this account'}
-                        </strong>
-                      </p>
-                    </div>
+                {licenseActionMsg && (
+                  <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{licenseActionMsg}</span>
                   </div>
-                  <div className="text-right">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Account Owner</span>
-                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                      {accountEmail || userEmail || '—'}
-                    </span>
+                )}
+                {licenseActionError && (
+                  <div className="p-2.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{licenseActionError}</span>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/60 dark:border-slate-800">
-                  <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">License State</span>
-                    <span
-                      className={`text-xs font-bold mt-1 block ${
-                        isPaidActive
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : lifecycleState === 'trial'
-                          ? 'text-blue-600 dark:text-blue-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {formatLifecycleStateLabel(lifecycleState)}
-                    </span>
-                  </div>
-                  <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Validity / Expiry</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
-                      {lifecycleState === 'active_lifetime'
-                        ? 'Lifetime (Never Expires)'
-                        : expiresAt
-                        ? formatDate(expiresAt)
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Days Remaining</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
-                      {lifecycleState === 'active_lifetime'
-                        ? 'Unlimited'
-                        : isPaidActive || lifecycleState === 'trial'
-                        ? `${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'}`
-                        : 'Inactive'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Real Backend Activation / Upgrade Form */}
-                <form onSubmit={handleActivateLicenseKey} className="space-y-2 pt-3 border-t border-slate-200/60 dark:border-slate-800">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Activate or Upgrade License Key</span>
-                  </label>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={licenseKeyInput}
-                      onChange={(e) => setLicenseKeyInput(e.target.value.toUpperCase())}
-                      placeholder="Enter website license key (e.g. ZP-PRO-2026-XXXX)"
-                      disabled={activatingLicense}
-                      className="flex-1 px-3.5 py-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white rounded-lg text-xs font-mono uppercase outline-none focus:border-primary"
-                    />
-                    <button
-                      type="submit"
-                      disabled={activatingLicense || !licenseKeyInput.trim()}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-primary text-white text-xs font-bold rounded-lg hover:bg-primary-dark transition-colors disabled:opacity-50"
-                    >
-                      {activatingLicense ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                      <span>{activatingLicense ? 'Verifying...' : 'Activate Key'}</span>
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    The key is verified on the central ZenterPrime server and bound to your account email. Keys issued to another account cannot be reassigned.
-                  </p>
-
-                  {licenseActionMsg && (
-                    <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>{licenseActionMsg}</span>
-                    </div>
-                  )}
-                  {licenseActionError && (
-                    <div className="p-2.5 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{licenseActionError}</span>
-                    </div>
-                  )}
-                </form>
-              </div>
+                )}
+              </form>
 
               {/* License Beacon Seat Management */}
               {(isPaidActive || beacon.activeDevices.length > 0) && (
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 bg-white dark:bg-slate-900">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Monitor className="w-4 h-4 text-slate-600 dark:text-slate-300" />
                       <div>
-                        <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                          License Beacon — Active PCs ({beacon.activeDevices.length} / {beacon.maxDevices})
+                        <h4 className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
+                          License Beacon · {beacon.activeDevices.length} / {beacon.maxDevices} Active PCs
                         </h4>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {plan === 'professional'
-                            ? 'Professional plan allows up to 5 active Windows PCs under this account.'
-                            : 'Standard plan allows 1 active Windows PC at a time. Transfer anytime when moving PCs.'}
+                            ? 'Professional plan supports up to 5 active Windows PCs.'
+                            : 'Standard plan supports 1 active Windows PC at a time.'}
                         </p>
                       </div>
                     </div>
@@ -1301,7 +1356,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                         type="button"
                         onClick={() => handleTransferBeaconSeat()}
                         disabled={transferringBeacon}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg transition-colors disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
                       >
                         {transferringBeacon ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRightLeft className="w-3.5 h-3.5" />}
                         <span>Transfer License to This PC</span>
@@ -1310,19 +1365,21 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   </div>
 
                   {beacon.activeDevices.length > 0 && (
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-lg overflow-hidden">
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-2">
                       {beacon.activeDevices.map((dev) => (
-                        <div key={dev.id} className="px-3 py-2.5 flex items-center justify-between gap-2 bg-slate-50/50 dark:bg-slate-800/20 text-xs">
+                        <div key={dev.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{dev.deviceName}</span>
+                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {dev.deviceName}
+                              </span>
                               {dev.isCurrentDevice && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
-                                  This PC
+                                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                  · This PC
                                 </span>
                               )}
                             </div>
-                            <span className="text-[11px] text-slate-400">
+                            <span className="text-[11px] text-slate-400 tabular-nums">
                               Last beacon: {dev.lastBeaconAt ? formatDate(dev.lastBeaconAt) : 'Active'}
                             </span>
                           </div>
@@ -1331,7 +1388,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                               type="button"
                               onClick={() => handleTransferBeaconSeat(dev.id)}
                               disabled={transferringBeacon}
-                              className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-primary underline shrink-0 disabled:opacity-50"
+                              className="text-xs font-semibold text-primary hover:underline shrink-0 disabled:opacity-50 cursor-pointer"
                             >
                               Replace with This PC
                             </button>
@@ -1343,64 +1400,60 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </div>
               )}
 
-              {/* Plan Comparison & Authoritative Feature Entitlements */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-2.5">
+              {/* Plan Comparison */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                      {PLAN_CATALOG.standard.name} Plan
-                    </h4>
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">1 Windows PC</span>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">{PLAN_CATALOG.standard.name}</h4>
+                    <span className="text-[11px] text-slate-500">1 Windows PC</span>
                   </div>
-                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300">
-                    ₹{PLAN_CATALOG.standard.pricing.monthly.toLocaleString('en-IN')}/mo · ₹{PLAN_CATALOG.standard.pricing.yearly.toLocaleString('en-IN')}/yr · ₹{PLAN_CATALOG.standard.pricing.lifetime.toLocaleString('en-IN')} lifetime
+                  <p className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    ₹{PLAN_CATALOG.standard.pricing.monthly.toLocaleString('en-IN')}/mo · ₹
+                    {PLAN_CATALOG.standard.pricing.yearly.toLocaleString('en-IN')}/yr · ₹
+                    {PLAN_CATALOG.standard.pricing.lifetime.toLocaleString('en-IN')} lifetime
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {PLAN_CATALOG.standard.tagline}
-                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{PLAN_CATALOG.standard.tagline}</p>
                 </div>
 
-                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-2.5">
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                      {PLAN_CATALOG.professional.name} Plan
-                    </h4>
-                    <span className="text-[11px] font-semibold text-primary">Multiple Windows PCs</span>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">{PLAN_CATALOG.professional.name}</h4>
+                    <span className="text-[11px] font-semibold text-primary">Up to 5 PCs</span>
                   </div>
-                  <p className="text-xs font-mono text-slate-700 dark:text-slate-300">
-                    ₹{PLAN_CATALOG.professional.pricing.monthly.toLocaleString('en-IN')}/mo · ₹{PLAN_CATALOG.professional.pricing.yearly.toLocaleString('en-IN')}/yr · ₹{PLAN_CATALOG.professional.pricing.lifetime.toLocaleString('en-IN')} lifetime
+                  <p className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    ₹{PLAN_CATALOG.professional.pricing.monthly.toLocaleString('en-IN')}/mo · ₹
+                    {PLAN_CATALOG.professional.pricing.yearly.toLocaleString('en-IN')}/yr · ₹
+                    {PLAN_CATALOG.professional.pricing.lifetime.toLocaleString('en-IN')} lifetime
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {PLAN_CATALOG.professional.tagline}
-                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">{PLAN_CATALOG.professional.tagline}</p>
                 </div>
               </div>
 
-              {/* Active Feature Entitlement Matrix */}
-              <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-white dark:bg-slate-900 space-y-3">
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                  Professional Entitlements on This Account
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* Entitlements Matrix */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900">
+                <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800">
+                  <h4 className="text-xs font-bold text-slate-900 dark:text-white">Account Feature Entitlements</h4>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:gap-px bg-slate-100 dark:bg-slate-800">
                   {(Object.keys(ENTITLEMENT_LABELS) as EntitlementKey[]).map((key) => {
                     const allowed = hasEntitlement(key);
                     return (
                       <div
                         key={key}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 text-xs"
+                        className="flex items-center justify-between gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 text-xs"
                       >
                         <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
                           {ENTITLEMENT_LABELS[key].title}
                         </span>
                         {allowed ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             Enabled
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 shrink-0">
                             <Lock className="w-3 h-3" />
-                            Professional
+                            Pro
                           </span>
                         )}
                       </div>
@@ -1408,71 +1461,63 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                   })}
                 </div>
               </div>
-
-                <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
-                <span>Desktop Build: <strong>{APP_VERSION_LABEL}</strong></span>
-                <button type="button" onClick={() => navigate('/companies')} className="text-slate-600 dark:text-slate-300 font-bold hover:underline">
-                  Switch Workspace
-                </button>
-              </div>
             </div>
           )}
 
-          {/* TAB 5: Updates & Version */}
+          {/* TAB 6: Updates & Version */}
           {activeTab === 'updates' && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">Software Updates & Build Version</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Validate your installed build against the Supabase release registry and GitHub Releases.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Checks your installed version against Supabase and installs verified GitHub Releases.
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleCheckForUpdates}
                   disabled={checkingUpdate}
-                  className="flex items-center space-x-1.5 bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 bg-primary hover:bg-primary-dark text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {checkingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                   <span>Check for Updates</span>
                 </button>
               </div>
 
-              <div className="bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-600 shrink-0">
+              {/* Version Overview */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                       <Cpu className="w-5 h-5" />
                     </div>
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">ZenterPrime v{installedVersion}</h4>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white uppercase tracking-wider">
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white font-mono tabular-nums">
+                          ZenterPrime v{installedVersion}
+                        </h4>
+                        <span
+                          className={`text-xs font-semibold ${
+                            updateResult?.status === 'update_available'
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          ·{' '}
                           {updateResult?.status === 'update_available' && updateResult.latestRelease
                             ? `v${normalizeVersion(updateResult.latestRelease.version)} Available`
-                            : `v${installedVersion} Installed`}
+                            : 'Current Build'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                        {updateResult?.latestRelease
-                          ? `Latest Remote Release: v${normalizeVersion(updateResult.latestRelease.version)} • Checked ${updateResult.checkedAt}`
-                          : `Installed Version: v${installedVersion}${updateResult?.checkedAt ? ` • Checked ${updateResult.checkedAt}` : ''}`}
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        {updateMsg}
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleCheckForUpdates}
-                    disabled={checkingUpdate}
-                    className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold rounded-lg transition-colors cursor-pointer w-fit disabled:opacity-50"
-                  >
-                    {checkingUpdate ? 'Checking...' : 'Check Now'}
-                  </button>
-                </div>
 
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 font-mono">
-                  <span>{updateMsg}</span>
                   <span
-                    className={`font-bold shrink-0 ${
+                    className={`text-xs font-semibold shrink-0 ${
                       updateResult?.status === 'offline'
                         ? 'text-amber-600'
                         : updateResult?.status === 'error' || updateResult?.status === 'schema_missing'
@@ -1481,217 +1526,241 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                     }`}
                   >
                     {updateResult?.status === 'offline'
-                      ? 'Server: Offline'
+                      ? 'Offline'
                       : updateResult?.status === 'schema_missing'
-                      ? 'Registry: Setup Needed'
+                      ? 'Registry Setup Pending'
                       : updateResult?.status === 'error'
-                      ? 'Server: Error'
-                      : 'Server: Connected'}
+                      ? 'Connection Error'
+                      : 'Release Server Connected'}
                   </span>
                 </div>
 
-                {updateResult?.status === 'update_available' && updateResult.latestRelease && (
-                  <div className="p-4 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <h4 className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
-                          {updateResult.latestRelease.release_name || `ZenterPrime v${normalizeVersion(updateResult.latestRelease.version)}`} is ready to install
-                        </h4>
-                        <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
-                          Upgrading preserves all offline IndexedDB data and workspace settings in ZenterPrime.
-                          {updateResult.latestRelease.setup_size_bytes
-                            ? ` Installer size: ${formatBytesCompact(updateResult.latestRelease.setup_size_bytes)}.`
-                            : ''}
-                        </p>
-                      </div>
-                      {updateDownloadState === 'ready' ? (
-                        <button
-                          type="button"
-                          onClick={handleInstallAndRestartUpdate}
-                          disabled={installingUpdate}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-50"
-                        >
-                          {installingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                          <span>{installingUpdate ? 'Restarting...' : 'Install & Restart Now'}</span>
-                        </button>
-                      ) : updateDownloadState === 'downloading' ? (
-                        <span className="text-xs font-mono font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
-                          Downloading {updateDownloadPct}%...
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleDownloadReleaseUpdate}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-primary hover:bg-primary-dark text-white text-xs font-bold rounded-lg transition-colors shrink-0 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{desktopMode ? 'Download & Install Update' : 'Download Installer (.exe)'}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {updateDownloadState === 'downloading' && (
-                      <div className="w-full h-2 bg-indigo-200 dark:bg-indigo-900 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-indigo-600 transition-all duration-200"
-                          style={{ width: `${Math.max(4, updateDownloadPct)}%` }}
-                        />
-                      </div>
-                    )}
-
-                    {updateDownloadErr && (
-                      <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{updateDownloadErr}</p>
-                    )}
-
-                    {updateResult.latestRelease.release_notes && (
-                      <div className="text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-slate-800 whitespace-pre-line">
-                        {updateResult.latestRelease.release_notes}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Installed Build</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">v{installedVersion}</span>
-                  </div>
-                  <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Latest Remote Version</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
-                      {updateResult?.latestRelease ? `v${normalizeVersion(updateResult.latestRelease.version)}` : 'Not checked'}
+                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 text-xs">
+                  <div className="p-3.5">
+                    <span className="text-[11px] text-slate-400 block">Installed Build</span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white mt-1 block">
+                      v{installedVersion}
                     </span>
                   </div>
-                  <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Build Target</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 mt-1 block">
+                  <div className="p-3.5">
+                    <span className="text-[11px] text-slate-400 block">Latest Remote Version</span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white mt-1 block">
+                      {updateResult?.latestRelease
+                        ? `v${normalizeVersion(updateResult.latestRelease.version)}`
+                        : 'Not checked'}
+                    </span>
+                  </div>
+                  <div className="p-3.5">
+                    <span className="text-[11px] text-slate-400 block">Target Runtime</span>
+                    <span className="font-semibold text-slate-900 dark:text-white mt-1 block">
                       {desktopMode ? 'Windows Desktop (.exe)' : 'Web Client'}
                     </span>
                   </div>
                 </div>
+              </div>
 
-                <div className="space-y-3 pt-2">
-                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-                    <h5 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Release Highlights in v7.4.0 (Early Access):</h5>
-                    <span className="text-[11px] font-mono font-semibold text-indigo-600 dark:text-indigo-400">Release Notes</span>
+              {/* Actionable Update Card */}
+              {updateResult?.status === 'update_available' && updateResult.latestRelease && (
+                <div className="p-4 bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800 rounded-xl space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                        {updateResult.latestRelease.release_name ||
+                          `ZenterPrime v${normalizeVersion(updateResult.latestRelease.version)}`}{' '}
+                        is ready
+                      </h4>
+                      <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5 tabular-nums">
+                        Your IndexedDB and workspace data in ZenterPrime remain untouched during upgrade.
+                        {updateResult.latestRelease.setup_size_bytes
+                          ? ` Installer size: ${formatBytesCompact(updateResult.latestRelease.setup_size_bytes)}.`
+                          : ''}
+                      </p>
+                    </div>
+                    {updateDownloadState === 'ready' ? (
+                      <button
+                        type="button"
+                        onClick={handleInstallAndRestartUpdate}
+                        disabled={installingUpdate}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        {installingUpdate ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                        <span>{installingUpdate ? 'Restarting...' : 'Install & Restart Now'}</span>
+                      </button>
+                    ) : updateDownloadState === 'downloading' ? (
+                      <span className="text-xs font-mono tabular-nums font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                        Downloading {updateDownloadPct}%...
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleDownloadReleaseUpdate}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-primary hover:bg-primary-dark text-white text-xs font-semibold rounded-lg transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{desktopMode ? 'Download & Install Update' : 'Download Installer (.exe)'}</span>
+                      </button>
+                    )}
                   </div>
 
-                  <div className="space-y-4 text-xs">
-                    {/* Item 1 */}
-                    <div className="bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="font-bold text-slate-900 dark:text-white uppercase text-[11px] tracking-wide">1. Flagship Security Feature — Z-PIN & Auth Redesign</span>
-                      </div>
-                      <ul className="pl-6 list-disc space-y-1 text-slate-600 dark:text-slate-400 text-[11.5px] leading-relaxed">
-                        <li>Redesigned the entire Login and Sign Up UI with a modern, clean, product-grade design.</li>
-                        <li>Introduced Z-PIN: A 4-digit security PIN setup required upon account creation.</li>
-                        <li>Device-Bound Security: Generates and saves a <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10.5px]">browser_verification_key</code> inside IndexedDB.</li>
-                        <li>Verification Engine: On login, if the stored IndexedDB key matches the server hash, the Z-PIN screen bypasses automatically. If missing or mismatched, the Z-PIN Smart Screen prompts the user for their 4-digit PIN before granting access.</li>
-                      </ul>
+                  {updateDownloadState === 'downloading' && (
+                    <div className="w-full h-2 bg-indigo-200 dark:bg-indigo-900 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 transition-all duration-200"
+                        style={{ width: `${Math.max(4, updateDownloadPct)}%` }}
+                      />
                     </div>
+                  )}
 
-                    {/* Item 2 */}
-                    <div className="bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="font-bold text-slate-900 dark:text-white uppercase text-[11px] tracking-wide">2. Dashboard & UI Updates</span>
-                      </div>
-                      <ul className="pl-6 list-disc space-y-1 text-slate-600 dark:text-slate-400 text-[11.5px] leading-relaxed">
-                        <li>Added interactive visual charts and graphs directly onto the main dashboard.</li>
-                        <li>Remapped the Settings icon to the top-right corner of the top navigation bar.</li>
-                      </ul>
-                    </div>
+                  {updateDownloadErr && (
+                    <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{updateDownloadErr}</p>
+                  )}
 
-                    {/* Item 3 */}
-                    <div className="bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="font-bold text-slate-900 dark:text-white uppercase text-[11px] tracking-wide">3. Reports Overhaul & Exports</span>
-                      </div>
-                      <ul className="pl-6 list-disc space-y-1 text-slate-600 dark:text-slate-400 text-[11.5px] leading-relaxed">
-                        <li>Completely rebuilt the Reports section with a modern UI layout, modernized classic reports, and new reporting views.</li>
-                        <li>Reports exported to Excel now generate with a modern, clean visual layout using ExcelJS v4.4.0.</li>
-                      </ul>
+                  {updateResult.latestRelease.release_notes && (
+                    <div className="text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-lg border border-indigo-100 dark:border-slate-800 whitespace-pre-line">
+                      {updateResult.latestRelease.release_notes}
                     </div>
+                  )}
 
-                    {/* Item 4 */}
-                    <div className="bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="font-bold text-slate-900 dark:text-white uppercase text-[11px] tracking-wide">4. Data Mobility & Backup</span>
-                      </div>
-                      <ul className="pl-6 list-disc space-y-1 text-slate-600 dark:text-slate-400 text-[11.5px] leading-relaxed">
-                        <li>Added a universal 'Export Data' tool supporting CSV, Excel, and JSON formats.</li>
-                        <li>Upgraded 'Import Excel' engine to seamlessly import full datasets from exported CSV or Excel files.</li>
-                      </ul>
+                  {sanitizeExternalReleaseUrl(updateResult.latestRelease.release_page_url) && (
+                    <div className="flex justify-end">
+                      <a
+                        href={sanitizeExternalReleaseUrl(updateResult.latestRelease.release_page_url)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+                      >
+                        <span>View GitHub Release</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
                     </div>
+                  )}
+                </div>
+              )}
 
-                    {/* Item 5 */}
-                    <div className="bg-white dark:bg-slate-900 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                        <span className="font-bold text-slate-900 dark:text-white uppercase text-[11px] tracking-wide">5. Bug Fixes & Stability</span>
-                      </div>
-                      <ul className="pl-6 list-disc space-y-1 text-slate-600 dark:text-slate-400 text-[11.5px] leading-relaxed">
-                        <li>Fixed underlying data filtering issues across lists and data tables.</li>
-                      </ul>
-                    </div>
-                  </div>
+              {/* Release Highlights */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h5 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Highlights in {APP_VERSION_LABEL}
+                  </h5>
+                  <span className="text-[11px] text-slate-400">Release Notes</span>
                 </div>
 
-                <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div>
-                    <h5 className="text-xs font-bold text-slate-900 dark:text-white">Automatic Update Notifications</h5>
-                    <p className="text-[11px] text-slate-500">Periodically check for security and feature releases on startup.</p>
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  <div className="p-3.5 space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                      <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />
+                      <span>01. Redesigned Workspace Settings Console</span>
+                    </div>
+                    <p className="pl-6 text-[11.5px] text-slate-600 dark:text-slate-400">
+                      Grouped sidebar navigation, scroll-isolated views, inline status feedback, and unified Light/Dark theme selection.
+                    </p>
                   </div>
-                  <button 
-                    type="button" 
-                    onClick={() => {
-                      const next = !autoUpdateNotifs;
-                      setAutoUpdateNotifs(next);
-                      setAutoUpdateEnabled(next);
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${autoUpdateNotifs ? 'bg-primary cursor-pointer' : 'bg-slate-200 dark:bg-slate-700 cursor-pointer'}`}
-                  >
-                    <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${autoUpdateNotifs ? 'translate-x-5' : 'translate-x-0'}`} />
-                  </button>
+
+                  <div className="p-3.5 space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                      <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />
+                      <span>02. Automated Supabase + GitHub Releases Updater</span>
+                    </div>
+                    <p className="pl-6 text-[11.5px] text-slate-600 dark:text-slate-400">
+                      Detects newer versions from Supabase and downloads verified Windows `.exe` installers directly from GitHub Releases.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                      <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />
+                      <span>03. Name-Bound Offline IndexedDB Persistence</span>
+                    </div>
+                    <p className="pl-6 text-[11.5px] text-slate-600 dark:text-slate-400">
+                      Desktop userData and IndexedDB (`ZenterPrimeIDB`) are permanently tied to the app name so offline data stays intact across updates.
+                    </p>
+                  </div>
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+                <div>
+                  <h5 className="text-xs font-bold text-slate-900 dark:text-white">Automatic Update Notifications</h5>
+                  <p className="text-[11px] text-slate-500">Check for new feature and security releases on startup.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoUpdateNotifs;
+                    setAutoUpdateNotifs(next);
+                    setAutoUpdateEnabled(next);
+                  }}
+                  aria-label="Toggle automatic update notifications"
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${
+                    autoUpdateNotifs ? 'bg-primary cursor-pointer' : 'bg-slate-200 dark:bg-slate-700 cursor-pointer'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      autoUpdateNotifs ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
             </div>
           )}
 
-          {/* TAB 6: Auto-Backup & Data */}
+          {/* TAB 7: Auto-Backup & Data */}
           {activeTab === 'backup' && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Auto-Backup & Secondary Folder Redundancy</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Automatic JSON snapshot engine for offline data safety and disaster recovery.</p>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Auto-Backup & Data Redundancy</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Create full JSON workspace snapshots and restore records anytime.
+                  </p>
                 </div>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   onClick={() => setAutoBackupEnabled(!autoBackupEnabled)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${autoBackupEnabled ? 'bg-primary cursor-pointer' : 'bg-slate-200 dark:bg-slate-700 cursor-pointer'}`}
+                  aria-label="Toggle auto backup"
+                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none items-center ${
+                    autoBackupEnabled ? 'bg-primary cursor-pointer' : 'bg-slate-200 dark:bg-slate-700 cursor-pointer'
+                  }`}
                 >
-                  <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${autoBackupEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      autoBackupEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
                 </button>
               </div>
 
               {backupStatusText && (
-                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
-                  <span>{backupStatusText}</span>
-                  <button onClick={() => setBackupStatusText(null)} className="text-emerald-700 font-bold">✕</button>
+                <div
+                  className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 ${
+                    backupStatusText.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  }`}
+                >
+                  <span>{backupStatusText.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setBackupStatusText(null)}
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                    aria-label="Dismiss backup status"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Backup Schedule & Frequency</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                    Backup Schedule
+                  </label>
                   <select
                     value={backupSchedule}
                     onChange={(e) => setBackupSchedule(e.target.value)}
-                    className="w-full px-4 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-xs font-medium outline-none cursor-pointer"
+                    className="w-full px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-lg text-xs font-medium outline-none cursor-pointer"
                   >
                     <option value="Every 1 Hour (Default)">Every 1 Hour (Default)</option>
                     <option value="Daily on App Startup">Daily on App Startup</option>
@@ -1700,86 +1769,94 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-tight">Secondary Backup Folder</label>
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                    Export Folder Target
+                  </label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       readOnly
                       value={backupFolder}
-                      className="flex-1 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-mono outline-none truncate"
+                      className="flex-1 px-3 py-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 rounded-lg text-xs font-mono outline-none truncate"
                     />
                     <button
                       type="button"
-                      onClick={() => handleExportDiskFolder()}
-                      className="px-3 py-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-xs font-bold rounded-lg transition-colors"
+                      onClick={handleExportDiskFolder}
+                      className="px-3.5 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      Change
+                      Export Folder
                     </button>
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={async () => {
                     try {
-                      setBackupStatusText("Generating verified backup package...");
+                      setBackupStatusText({ type: 'success', text: 'Generating verified backup package...' });
                       const backup = await createFullWorkspaceBackup(cid);
                       const filename = downloadBackupPackage(backup);
-                      setBackupStatusText(`✅ Full system backup (${filename}) created and downloaded successfully.`);
+                      setBackupStatusText({
+                        type: 'success',
+                        text: `Backup (${filename}) downloaded successfully.`,
+                      });
                       await loadBackups();
                     } catch (err: any) {
-                      setBackupStatusText(`❌ Error: ${err.message}`);
+                      setBackupStatusText({ type: 'error', text: err.message || 'Backup failed.' });
                     }
                   }}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
-                  <span>Run Manual Backup (.xlsx)</span>
+                  <span>Download Backup Package</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setIsRestoreModalOpen(true)}
-                  className="px-4 py-2 bg-slate-800 dark:bg-slate-700 hover:bg-slate-900 text-white text-xs font-bold rounded-lg shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 bg-slate-800 dark:bg-slate-700 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Restore from Backup (Excel / JSON)...</span>
+                  <span>Restore from Backup</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => loadBackups()}
-                  className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 ml-auto cursor-pointer"
+                  className="px-3.5 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 sm:ml-auto whitespace-nowrap cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Refresh</span>
                 </button>
               </div>
 
-              <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
-                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Recent Backup Snapshots ({backupSnapshots.length})</h4>
+              <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums">
+                  Backup Snapshots ({backupSnapshots.length})
+                </h4>
                 <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[11px]">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
                       <tr>
-                        <th className="py-2.5 px-3">File & Timestamp</th>
-                        <th className="py-2.5 px-3">Records</th>
-                        <th className="py-2.5 px-3">Size</th>
-                        <th className="py-2.5 px-3 text-right">Actions</th>
+                        <th className="py-2.5 px-3.5">Snapshot</th>
+                        <th className="py-2.5 px-3.5">Scope</th>
+                        <th className="py-2.5 px-3.5">Format</th>
+                        <th className="py-2.5 px-3.5 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                       {backupSnapshots.map((snap, idx) => (
                         <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="py-2.5 px-3 font-mono text-[11px]">{snap.name}</td>
-                          <td className="py-2.5 px-3">{snap.records}</td>
-                          <td className="py-2.5 px-3 font-mono">{snap.size}</td>
-                          <td className="py-2.5 px-3 text-right">
+                          <td className="py-2.5 px-3.5 font-mono text-[11px]">{snap.name}</td>
+                          <td className="py-2.5 px-3.5">{snap.records}</td>
+                          <td className="py-2.5 px-3.5 font-mono">{snap.size}</td>
+                          <td className="py-2.5 px-3.5 text-right">
                             <button
+                              type="button"
                               onClick={() => setIsRestoreModalOpen(true)}
-                              className="px-2.5 py-1 bg-primary/10 text-primary hover:bg-primary/20 rounded text-[11px] font-bold transition-colors cursor-pointer"
+                              className="px-2.5 py-1 text-primary hover:underline text-xs font-semibold cursor-pointer"
                             >
                               Restore
                             </button>
@@ -1793,35 +1870,68 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             </div>
           )}
 
-          {/* TAB 7: Recycle Bin */}
+          {/* TAB 8: Recycle Bin */}
           {activeTab === 'recycle' && (
-            <div className="space-y-6">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">Recycle Bin</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Restore or permanently delete archived records.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Restore archived invoices, bills, parties, or stock masters.
+                  </p>
                 </div>
                 <button
                   type="button"
                   onClick={fetchRecycleData}
-                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-                  title="Refresh Recycle Bin"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg text-xs font-semibold cursor-pointer"
                 >
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
                 </button>
               </div>
 
-              {/* Recycle Sub-Tabs */}
-              <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-lg">
-                {['All', 'Workspace', 'Sales Invoices', 'Purchase Bills', 'Purchase Orders', 'Delivery Challans', 'Customers', 'Vendors', 'Stock Master', 'Cashbook'].map((tab) => (
+              {recycleNotice && (
+                <div
+                  className={`p-3 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                    recycleNotice.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  <span>{recycleNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRecycleNotice(null)}
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                    aria-label="Dismiss recycle notice"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1 bg-slate-100 dark:bg-slate-800/60 p-1 rounded-lg">
+                {[
+                  'All',
+                  'Workspace',
+                  'Sales Invoices',
+                  'Purchase Bills',
+                  'Purchase Orders',
+                  'Delivery Challans',
+                  'Customers',
+                  'Vendors',
+                  'Stock Master',
+                  'Stock Groups',
+                  'Cashbook',
+                ].map((tab) => (
                   <button
                     key={tab}
                     type="button"
                     onClick={() => setRecycleTab(tab)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all ${
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                       recycleTab === tab
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
                     {tab}
@@ -1830,31 +1940,34 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
               </div>
 
               {recycleLoading ? (
-                <div className="py-20 text-center"><Loader2 className="w-6 h-6 animate-spin inline text-primary" /></div>
+                <div className="py-16 text-center">
+                  <Loader2 className="w-6 h-6 animate-spin inline text-primary" />
+                </div>
               ) : filteredDeleted.length === 0 ? (
-                <div className="py-16 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
-                  <Trash className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
-                  <p className="text-xs font-bold text-slate-500">Recycle bin is empty for this category.</p>
+                <div className="py-14 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
+                  <Trash className="w-7 h-7 mx-auto text-slate-300 dark:text-slate-600" />
+                  <p className="text-xs font-medium text-slate-500">Recycle bin is empty for this category.</p>
                 </div>
               ) : (
                 <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                   <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[11px]">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
                       <tr>
-                        <th className="py-2.5 px-3">Record Label</th>
-                        <th className="py-2.5 px-3">Category</th>
-                        <th className="py-2.5 px-3 text-right">Actions</th>
+                        <th className="py-2.5 px-3.5">Record</th>
+                        <th className="py-2.5 px-3.5">Category</th>
+                        <th className="py-2.5 px-3.5 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                       {filteredDeleted.map((item, idx) => (
                         <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="py-2.5 px-3 font-medium text-slate-900 dark:text-white">{item.label}</td>
-                          <td className="py-2.5 px-3"><span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-[10px] font-bold">{item.origin}</span></td>
-                          <td className="py-2.5 px-3 text-right">
+                          <td className="py-2.5 px-3.5 font-medium text-slate-900 dark:text-white">{item.label}</td>
+                          <td className="py-2.5 px-3.5 text-slate-500 dark:text-slate-400">{item.origin}</td>
+                          <td className="py-2.5 px-3.5 text-right">
                             <button
+                              type="button"
                               onClick={() => handleRecover(item)}
-                              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-bold transition-colors"
+                              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-semibold transition-colors cursor-pointer"
                             >
                               Restore
                             </button>
@@ -1868,55 +1981,92 @@ const Settings: React.FC<SettingsProps> = ({ onClose }) => {
             </div>
           )}
 
-          {/* TAB 8: Danger Zone */}
+          {/* TAB 9: Danger Zone */}
           {activeTab === 'danger' && (
-            <div className="space-y-6">
-              <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="max-w-2xl space-y-6">
+              <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
                 <h3 className="text-sm font-bold text-red-600 dark:text-red-400">Danger Zone</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Destructive actions for this account folder workspace.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Irreversible workspace actions. Proceed with care.
+                </p>
               </div>
 
-              <div className="p-5 border border-red-200 dark:border-red-900/50 bg-red-50/50 dark:bg-red-950/20 rounded-xl flex items-center justify-between">
+              {dangerError && (
+                <div className="p-3 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">
+                  {dangerError}
+                </div>
+              )}
+
+              <div className="p-5 border border-red-200 dark:border-red-900/50 bg-red-50/40 dark:bg-red-950/20 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">Delete Workspace Forever</h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Permanently wipes this workspace and all associated sales, purchases, and parties.</p>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">Archive This Workspace</h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Moves &ldquo;{workspaceInfo.name || activeCompany?.name || 'this workspace'}&rdquo; and its transactions to the Recycle Bin.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (confirm("Are you sure you want to delete this workspace forever? This action cannot be undone.")) {
-                      handleDeleteWorkspace();
-                    }
-                  }}
-                  className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors shrink-0"
+                  onClick={() => setConfirmDeleteWorkspace(true)}
+                  className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Delete Forever
+                  Delete Workspace
                 </button>
               </div>
             </div>
           )}
-
         </div>
       </div>
 
       {/* Modal Footer */}
-      <div className="flex items-center justify-between px-6 py-3 bg-slate-50 dark:bg-slate-900/80 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 shrink-0">
-        <span>ZenterPrime Local Engine • standard</span>
+      <div className="flex items-center justify-between gap-4 px-6 py-3 bg-slate-50/80 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 shrink-0">
+        <div className="flex items-center gap-2 truncate">
+          <span className="font-semibold text-slate-700 dark:text-slate-300">ZenterPrime</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">v{installedVersion}</span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate">{workspaceInfo.name || activeCompany?.name || 'Workspace'}</span>
+        </div>
         <button
           type="button"
           onClick={handleClose}
-          className="px-4 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold rounded-lg transition-colors cursor-pointer"
+          className="px-4 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-semibold rounded-lg transition-colors cursor-pointer shrink-0"
         >
-          Close
+          Done
         </button>
       </div>
+
+      {/* Confirm Revoke Device */}
+      <ConfirmDialog
+        isOpen={confirmRevokeDevice.isOpen}
+        onClose={() => setConfirmRevokeDevice({ isOpen: false, device: null })}
+        onConfirm={() => {
+          if (confirmRevokeDevice.device) {
+            executeRevokeDevice(confirmRevokeDevice.device);
+          }
+        }}
+        title="Revoke Device Access"
+        message={`Revoke "${confirmRevokeDevice.device?.deviceName || 'this device'}"? That device will be required to verify your 4-digit Z-PIN again before opening ZenterPrime.`}
+        confirmLabel="Revoke Access"
+        variant="danger"
+      />
+
+      {/* Confirm Delete Workspace */}
+      <ConfirmDialog
+        isOpen={confirmDeleteWorkspace}
+        onClose={() => setConfirmDeleteWorkspace(false)}
+        onConfirm={handleDeleteWorkspace}
+        title="Delete Workspace"
+        message={`Move "${workspaceInfo.name || activeCompany?.name || 'this workspace'}" and all associated records to the Recycle Bin?`}
+        confirmLabel="Delete Workspace"
+        variant="danger"
+      />
 
       <BackupRestoreModal
         isOpen={isRestoreModalOpen}
         onClose={() => setIsRestoreModalOpen(false)}
         onSuccess={() => {
           setIsRestoreModalOpen(false);
-          setBackupStatusText("✅ Workspace restore completed successfully.");
+          setBackupStatusText({ type: 'success', text: 'Workspace restore completed successfully.' });
           loadProfile();
         }}
       />

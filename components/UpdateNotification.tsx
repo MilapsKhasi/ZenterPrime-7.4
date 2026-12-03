@@ -397,56 +397,56 @@ const UpdateNotification: React.FC = () => {
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
               ZenterPrime {WELCOME_VERSION} (Early Access)
             </h2>
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-              Installed
+            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              · Installed
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-            Explore the powerful security, reporting overhaul, and data mobility features in {WELCOME_VERSION}.
+            What&apos;s new in {WELCOME_VERSION}: redesigned Workspace Settings, live auto-updates, and persistent offline storage.
           </p>
 
           <div className="space-y-3 mb-6 max-h-64 overflow-y-auto custom-scrollbar pr-1">
             <div className="flex items-start space-x-2.5">
               <div className="p-1.5 bg-blue-50 dark:bg-blue-900/20 rounded-lg shrink-0">
-                <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <LayoutIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               </div>
               <div>
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Flagship Security — Z-PIN & Auth Redesign</h4>
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Redesigned Workspace Settings Console</h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Modern login/signup with 4-digit Z-PIN & device-bound IndexedDB key verification.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-start space-x-2.5">
-              <div className="p-1.5 bg-purple-50 dark:bg-purple-900/20 rounded-lg shrink-0">
-                <LayoutIcon className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Dashboard & UI Updates</h4>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Interactive visual charts on dashboard and top-right navigation settings remapping.
+                  Grouped navigation, scroll-isolated panels, inline notifications, and streamlined business/tax controls.
                 </p>
               </div>
             </div>
             <div className="flex items-start space-x-2.5">
               <div className="p-1.5 bg-emerald-50 dark:bg-emerald-900/20 rounded-lg shrink-0">
-                <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               </div>
               <div>
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Reports Overhaul & Styled Excel Exports</h4>
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Built-In Desktop Auto-Updater</h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Modern report views with ExcelJS v4.4.0 corporate styled spreadsheets.
+                  Checks Supabase release registry and downloads verified Windows installers directly from GitHub Releases.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start space-x-2.5">
+              <div className="p-1.5 bg-purple-50 dark:bg-purple-900/20 rounded-lg shrink-0">
+                <Shield className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+              </div>
+              <div>
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Name-Locked Persistent Offline Storage</h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  IndexedDB and desktop userData remain permanently bound to ZenterPrime across every app update.
                 </p>
               </div>
             </div>
             <div className="flex items-start space-x-2.5">
               <div className="p-1.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg shrink-0">
-                <Shield className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <Zap className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               </div>
               <div>
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Data Mobility & Auto-Updates</h4>
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">Ledger Animations & Stock Group Enhancements</h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Persistent ZenterPrime IndexedDB storage and automatic release checks via Supabase + GitHub Releases.
+                  Newest-first entries, clean top pop-out animations, and multi-select item assignment in Stock Groups.
                 </p>
               </div>
             </div>
@@ -457,7 +457,7 @@ const UpdateNotification: React.FC = () => {
             onClick={handleCloseWelcome}
             className="w-full py-3 bg-primary text-white font-bold rounded-xl shadow-lg shadow-primary/20 hover:bg-primary-dark transition-all active:scale-95 cursor-pointer"
           >
-            Explore Now
+            Explore {WELCOME_VERSION}
           </button>
         </div>
       </div>

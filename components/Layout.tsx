@@ -748,8 +748,8 @@ const Layout = () => {
           <BackupReminderBanner />
 
           {isSettingsModalOpen && (
-            <div className="fixed inset-0 z-[200] flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-              <div className="w-full max-w-[1000px] h-[92vh] sm:h-[640px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-none overflow-hidden flex flex-col">
+            <div className="fixed inset-0 z-[200] flex items-center justify-center p-2 sm:p-5 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
+              <div className="w-full max-w-[1080px] h-[90vh] max-h-[760px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
                 <Settings onClose={() => setIsSettingsModalOpen(false)} />
               </div>
             </div>
