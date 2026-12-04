@@ -20,21 +20,30 @@ function normalizeSupabaseOrigin(rawUrl) {
   }
 }
 
+const DEFAULT_SUPABASE_URL = 'https://blbaolnlzohguwqiyflg.supabase.co';
+
 async function main() {
   const ghToken = (process.env.GH_TOKEN || '').trim();
   const repo = (process.env.GITHUB_REPOSITORY || '').trim();
   const releaseTag = (process.env.RELEASE_TAG || '').trim();
   const releaseVersion = (process.env.RELEASE_VERSION || '').trim().replace(/^v/i, '');
-  const supabaseOrigin = normalizeSupabaseOrigin(process.env.VITE_SUPABASE_URL || '');
+  const rawSupabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL).trim();
+  const supabaseOrigin = normalizeSupabaseOrigin(rawSupabaseUrl);
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 
-  if (!supabaseOrigin || !serviceRoleKey) {
-    console.log('Supabase URL or SUPABASE_SERVICE_ROLE_KEY not configured; skipping app_releases sync.');
-    return;
+  if (!supabaseOrigin) {
+    throw new Error(`Invalid Supabase URL configured for release sync: "${rawSupabaseUrl}"`);
+  }
+  if (!serviceRoleKey) {
+    throw new Error(
+      'Missing SUPABASE_SERVICE_ROLE_KEY in GitHub Environment "Updates Handeler" (or repository secrets). Add your Supabase service_role key as SUPABASE_SERVICE_ROLE_KEY so releases can be written to public.app_releases.'
+    );
   }
   if (!ghToken || !repo || !releaseTag || !releaseVersion) {
     throw new Error('Missing GitHub release environment variables for Supabase sync.');
   }
+
+  console.log(`Syncing release ${releaseTag} (${releaseVersion}) to ${supabaseOrigin}/rest/v1/app_releases...`);
 
   // Brief retry in case GitHub Release assets are still finalizing right after upload
   let releaseData = null;
