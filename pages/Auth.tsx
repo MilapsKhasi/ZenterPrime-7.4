@@ -28,6 +28,20 @@ const Auth = () => {
   const navigate = useNavigate();
   const { refreshDeviceStatus } = useDeviceVerification();
 
+  React.useEffect(() => {
+    const syncThemeClass = () => {
+      const dark = localStorage.getItem('app_theme') === 'dark';
+      document.documentElement.classList.toggle('dark', dark);
+    };
+    syncThemeClass();
+    window.addEventListener('appSettingsChanged', syncThemeClass);
+    window.addEventListener('storage', syncThemeClass);
+    return () => {
+      window.removeEventListener('appSettingsChanged', syncThemeClass);
+      window.removeEventListener('storage', syncThemeClass);
+    };
+  }, []);
+
   const clearPreAuthFlags = async () => {
     localStorage.removeItem('use_offline_mode');
     localStorage.removeItem('zenter_investigation_mode');
@@ -279,7 +293,7 @@ const Auth = () => {
 
   return (
     <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
-      <div className="w-full max-w-[1040px] rounded-[32px] p-5 sm:p-7 shadow-2xl transition-all duration-300 bg-[#1865E8]">
+      <div className="w-full max-w-[1040px] rounded-[32px] p-5 sm:p-7 shadow-2xl transition-all duration-300 bg-[#1865E8] dark:bg-[#144bb3]">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch min-h-[500px]">
           {/* Left Column (Brand & Heading) */}
           <div className="md:col-span-5 flex flex-col justify-between py-6 px-4 sm:px-6 text-left">
@@ -313,16 +327,16 @@ const Auth = () => {
                     setForgotPwdEmail(email);
                     setShowForgotPwdModal(true);
                   }}
-                  className="bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold px-6 py-3 rounded-xl shadow-sm transition-all cursor-pointer inline-block"
+                  className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-transparent dark:border-slate-700/80 text-xs font-semibold px-6 py-3 rounded-xl shadow-sm transition-all cursor-pointer inline-block"
                 >
-                  Forgot Password ? <span className="text-[#1865E8] font-bold underline">Reset</span>
+                  Forgot Password ? <span className="text-[#1865E8] dark:text-blue-400 font-bold underline">Reset</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Right Column (Inner White Card Form) */}
-          <div className="md:col-span-7 bg-white dark:bg-slate-900 rounded-[24px] p-6 sm:p-10 flex flex-col justify-between shadow-sm min-h-[460px] transition-colors">
+          {/* Right Column (Inner Card Form) */}
+          <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-transparent dark:border-slate-800 rounded-[24px] p-6 sm:p-10 flex flex-col justify-between shadow-sm min-h-[460px] transition-colors">
             <div>
               <div className="flex items-center gap-4 mb-8">
                 <button
@@ -334,7 +348,7 @@ const Auth = () => {
                   className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                     authStep === 'login'
                       ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900 px-4 py-2.5'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
                   }`}
                 >
                   Login to Existing Account
@@ -349,7 +363,7 @@ const Auth = () => {
                   className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
                     authStep === 'signup'
                       ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900 px-4 py-2.5'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
                   }`}
                 >
                   Create New Account
@@ -357,7 +371,7 @@ const Auth = () => {
               </div>
 
               {error && (
-                <div className="p-3 mb-5 bg-rose-50 border border-rose-200 text-rose-600 text-xs rounded-xl flex items-start gap-2">
+                <div className="p-3 mb-5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs rounded-xl flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
                   <span>{error}</span>
                 </div>
@@ -367,7 +381,7 @@ const Auth = () => {
               {authStep === 'login' && (
                 <form onSubmit={handleLoginSubmit} className="space-y-6 text-left">
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 mb-2 block">
+                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
                       Enter Registered Email Address
                     </label>
                     <input
@@ -376,12 +390,12 @@ const Auth = () => {
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Enter email"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 mb-2 block">
+                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
                       Enter Registered Account Password
                     </label>
                     <input
@@ -390,7 +404,7 @@ const Auth = () => {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter password"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                     />
                   </div>
 
@@ -398,7 +412,7 @@ const Auth = () => {
                     <button
                       type="button"
                       onClick={() => setShowLicenseField((prev) => !prev)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] hover:text-[#1357CE] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] dark:text-blue-400 hover:text-[#1357CE] dark:hover:text-blue-300 cursor-pointer"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
                       <span>Have a License Activation Key? (Optional)</span>
@@ -412,10 +426,10 @@ const Auth = () => {
                           value={licenseKey}
                           onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
                           placeholder="Enter license key from ZenterPrime website (e.g. ZP-PRO-XXXX-XXXX)"
-                          className="w-full px-4 py-2.5 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-xs font-mono uppercase text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                          className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                         />
-                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
-                          <ShieldCheck className="w-3 h-3 text-slate-400 shrink-0" />
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
                           <span>Verified securely against your account email after login.</span>
                         </p>
                       </div>
@@ -443,7 +457,7 @@ const Auth = () => {
               {authStep === 'signup' && (
                 <form onSubmit={handleSignupNext} className="space-y-6 text-left">
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 mb-2 block">
+                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
                       Register Email Address
                     </label>
                     <input
@@ -452,12 +466,12 @@ const Auth = () => {
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Create or register with existing email"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 mb-2 block">
+                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
                       Register Account Password
                     </label>
                     <input
@@ -466,7 +480,7 @@ const Auth = () => {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Create or enter password (min 6 characters)"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-sm text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                     />
                   </div>
 
@@ -474,7 +488,7 @@ const Auth = () => {
                     <button
                       type="button"
                       onClick={() => setShowLicenseField((prev) => !prev)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] hover:text-[#1357CE] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] dark:text-blue-400 hover:text-[#1357CE] dark:hover:text-blue-300 cursor-pointer"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
                       <span>Have a License Activation Key? (Optional)</span>
@@ -488,10 +502,10 @@ const Auth = () => {
                           value={licenseKey}
                           onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
                           placeholder="Enter license key from ZenterPrime website (e.g. ZP-STD-XXXX-XXXX)"
-                          className="w-full px-4 py-2.5 bg-[#F2F4F8] border border-slate-200/90 rounded-xl text-xs font-mono uppercase text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#1865E8] focus:bg-white transition-all"
+                          className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                         />
-                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
-                          <ShieldCheck className="w-3 h-3 text-slate-400 shrink-0" />
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
                           <span>Leave blank to start your 14-day free trial automatically.</span>
                         </p>
                       </div>
@@ -521,42 +535,42 @@ const Auth = () => {
 
       {/* Forgot Password Modal */}
       {showForgotPwdModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-left shadow-xl border border-slate-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-bold text-slate-900">Reset Account Password</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-slate-950/75 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-6 text-left shadow-xl border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Reset Account Password</h3>
               <button
                 onClick={() => setShowForgotPwdModal(false)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-slate-500 mt-2 mb-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 mb-4">
               Enter your registered email address to receive password reset instructions.
             </p>
             {forgotPwdMsg && (
-              <div className="p-3 mb-4 bg-blue-50 border border-blue-200 text-blue-700 text-xs rounded-xl">
+              <div className="p-3 mb-4 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs rounded-xl">
                 {forgotPwdMsg}
               </div>
             )}
             <form onSubmit={handleForgotPwdSubmit} className="space-y-4">
               <div>
-                <label className="text-xs font-semibold text-slate-700 mb-1 block">Registered Email</label>
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 block">Registered Email</label>
                 <input
                   type="email"
                   required
                   value={forgotPwdEmail}
                   onChange={(e) => setForgotPwdEmail(e.target.value)}
                   placeholder="your.email@example.com"
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-[#1865E8]"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl text-xs outline-none focus:border-[#1865E8] dark:focus:border-blue-500"
                 />
               </div>
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowForgotPwdModal(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -576,27 +590,27 @@ const Auth = () => {
 
       {/* Forgot Z-PIN Modal */}
       {showForgotPinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-left shadow-xl border border-slate-200">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2 text-amber-600">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-slate-950/75 backdrop-blur-sm animate-fadeIn">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-6 text-left shadow-xl border border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
                 <KeyRound className="w-4 h-4" />
-                <h3 className="text-sm font-bold text-slate-900">Z-PIN Reset Information</h3>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Z-PIN Reset Information</h3>
               </div>
               <button
                 onClick={() => setShowForgotPinModal(false)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="py-4 space-y-3 text-xs text-slate-600">
+            <div className="py-4 space-y-3 text-xs text-slate-600 dark:text-slate-300">
               <p>
                 Your 4-digit Z-PIN is cryptographically stored to secure accounting ledgers on unknown or unregistered browsers.
               </p>
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-[11.5px]">
-                <p className="font-semibold text-slate-800">To reset or re-enroll your Z-PIN:</p>
-                <ol className="list-decimal pl-4 space-y-1 text-slate-600">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl space-y-1.5 text-[11.5px]">
+                <p className="font-semibold text-slate-800 dark:text-slate-200">To reset or re-enroll your Z-PIN:</p>
+                <ol className="list-decimal pl-4 space-y-1 text-slate-600 dark:text-slate-400">
                   <li>Log in from an existing recognized browser where your device key is saved.</li>
                   <li>Navigate to <strong>Settings &gt; Registered Devices</strong>.</li>
                   <li>You can re-enroll your Z-PIN or revoke old devices.</li>

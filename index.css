@@ -642,6 +642,18 @@ input, select, textarea {
   border-radius: 2px !important;
   font-size: 13.5px !important;
 }
+.dark {
+  color-scheme: dark;
+}
+.dark input:-webkit-autofill,
+.dark input:-webkit-autofill:hover,
+.dark input:-webkit-autofill:focus,
+.dark textarea:-webkit-autofill,
+.dark select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #1e293b inset !important;
+  -webkit-text-fill-color: #f1f5f9 !important;
+  caret-color: #f1f5f9;
+}
 
 /* Selector Yellow for Table Columns & Selection */
 .selector-yellow,
