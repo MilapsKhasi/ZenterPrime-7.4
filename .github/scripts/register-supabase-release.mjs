@@ -94,6 +94,8 @@ async function main() {
     throw new Error(`No installable .exe asset found on GitHub release ${releaseTag}.`);
   }
 
+  const forceFreshTimestamp = process.env.FORCE_FRESH_TIMESTAMP === 'true';
+
   const payload = {
     version: releaseVersion,
     tag: releaseTag,
@@ -107,7 +109,9 @@ async function main() {
     channel: 'stable',
     is_mandatory: false,
     is_active: true,
-    published_at: releaseData.published_at || new Date().toISOString(),
+    published_at: forceFreshTimestamp
+      ? new Date().toISOString()
+      : (releaseData.published_at || new Date().toISOString()),
     updated_at: new Date().toISOString(),
   };
 

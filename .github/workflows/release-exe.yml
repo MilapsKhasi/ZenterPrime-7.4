@@ -35,9 +35,6 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           if git rev-parse "$TAG" >/dev/null 2>&1; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
-              echo "::notice::Tag ${TAG} already exists on GitHub, so push-triggered build/release was skipped. Use 'Run workflow' (workflow_dispatch) to rebuild ${TAG} or remove the old ${TAG} tag/release."
-            fi
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
@@ -50,19 +47,10 @@ jobs:
       - name: Build Windows EXE
         if: steps.meta.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || secrets.SUPABASE_URL || vars.VITE_SUPABASE_URL || vars.SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || secrets.SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY || vars.SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npm run build:exe -- --publish never
-
-      - name: Sync release tag to current commit on manual rebuild
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f "${{ steps.meta.outputs.tag }}"
-          git push -f origin "refs/tags/${{ steps.meta.outputs.tag }}"
 
       - name: Publish GitHub Release with auto tag
         if: steps.meta.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
@@ -72,7 +60,6 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ZenterPrime ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
-          make_latest: true
           files: dist-electron/*.exe
 
       - name: Save Release Metadata to Supabase
@@ -83,8 +70,6 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || secrets.SUPABASE_URL || vars.VITE_SUPABASE_URL || vars.SUPABASE_URL }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node .github/scripts/register-supabase-release.mjs
-
-
