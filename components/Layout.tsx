@@ -20,7 +20,6 @@ import { useSecurityDemo } from '../context/SecurityDemoContext';
 import { performAppSignOut } from '../lib/deviceAuth';
 import { HeaderBrandMark, DesktopWindowControls } from './DesktopWindowControls';
 import { isElectron, maximizeDesktopWindow } from '../utils/electronHelper';
-import { APP_VERSION } from '../types';
 
 const Layout = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(window.innerWidth > 1024);
@@ -33,7 +32,6 @@ const Layout = () => {
   const [isImportExcelOpen, setIsImportExcelOpen] = useState(false);
   const [isExportDataOpen, setIsExportDataOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<'business' | 'updates'>('business');
   const { activeCompany, setCompany } = useCompany();
   const { isWorkspaceLimitReached, devMode, isReadOnly, hasEntitlement } = useLicense();
   const { verifyAction } = useSecurityDemo();
@@ -605,10 +603,7 @@ const Layout = () => {
             {/* Settings Button */}
             <button
               type="button"
-              onClick={() => {
-                setSettingsInitialTab('business');
-                setIsSettingsModalOpen(true);
-              }}
+              onClick={() => setIsSettingsModalOpen(true)}
               className="h-[34px] w-[34px] rounded-[4px] bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none transition-colors cursor-pointer flex items-center justify-center shrink-0"
               title="Workspace Settings"
               aria-label="Workspace Settings"
@@ -747,25 +742,6 @@ const Layout = () => {
             </div>
           ))}
         </nav>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSettingsInitialTab('updates');
-            setIsSettingsModalOpen(true);
-          }}
-          title={`ZenterPrime v${APP_VERSION} — Check for Updates`}
-          className="shrink-0 border-t border-slate-200/80 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-        >
-          {(isSidebarOpen || isMobileMenuOpen) ? (
-            <>
-              <span className="font-mono tabular-nums font-semibold">Build v{APP_VERSION}</span>
-              <span className="text-primary font-medium">Check Updates</span>
-            </>
-          ) : (
-            <span className="mx-auto font-mono tabular-nums text-[10px] font-semibold">v{APP_VERSION}</span>
-          )}
-        </button>
       </aside>
       
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden rounded-none">
@@ -774,7 +750,7 @@ const Layout = () => {
           {isSettingsModalOpen && (
             <div className="fixed inset-0 z-[200] flex items-center justify-center p-2 sm:p-5 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
               <div className="w-full max-w-[1080px] h-[90vh] max-h-[760px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-                <Settings initialTab={settingsInitialTab} onClose={() => setIsSettingsModalOpen(false)} />
+                <Settings onClose={() => setIsSettingsModalOpen(false)} />
               </div>
             </div>
           )}
