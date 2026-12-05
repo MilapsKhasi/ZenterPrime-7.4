@@ -1561,6 +1561,8 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
                     <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white mt-1 block">
                       {updateResult?.latestRelease
                         ? `v${normalizeVersion(updateResult.latestRelease.version)}`
+                        : updateResult?.status === 'no_releases'
+                        ? 'No active release'
                         : 'Not checked'}
                     </span>
                   </div>
@@ -1688,6 +1690,16 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
                     </div>
                     <p className="pl-6 text-[11.5px] text-slate-600 dark:text-slate-400">
                       Desktop userData and IndexedDB (`ZenterPrimeIDB`) are permanently tied to the app name so offline data stays intact across updates.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                      <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />
+                      <span>04. Unified Dark Mode Across Login & Workspaces</span>
+                    </div>
+                    <p className="pl-6 text-[11.5px] text-slate-600 dark:text-slate-400">
+                      Consistent dark theme synchronization across authentication inputs, workspace switcher cards, and desktop dialogs.
                     </p>
                   </div>
                 </div>

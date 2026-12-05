@@ -28,12 +28,19 @@ jobs:
       - name: Read version from package.json
         id: meta
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
           TAG="v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+          if [ "$HTTP_CODE" = "200" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
@@ -52,6 +59,15 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npm run build:exe -- --publish never
 
+      - name: Sync release tag to current commit
+        if: steps.meta.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "${{ steps.meta.outputs.tag }}"
+          git push -f origin "refs/tags/${{ steps.meta.outputs.tag }}"
+
       - name: Publish GitHub Release with auto tag
         if: steps.meta.outputs.exists == 'false' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
@@ -60,6 +76,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: ZenterPrime ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
+          make_latest: 'true'
           files: dist-electron/*.exe
 
       - name: Save Release Metadata to Supabase
