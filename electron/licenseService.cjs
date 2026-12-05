@@ -69,8 +69,8 @@ function verifyEnvelopeSignature(userId, payloadObj, signatureHex) {
 
 function normalizePlanId(rawPlan) {
   const val = String(rawPlan || '').trim().toLowerCase();
-  if (val === 'professional' || val === 'advanced' || val === 'pro') return 'professional';
-  if (val === 'standard' || val === 'basic' || val === 'silver') return 'standard';
+  if (val === 'professional' || val === 'advanced' || val === 'pro' || val === 'trial_professional') return 'professional';
+  if (val === 'standard' || val === 'basic' || val === 'silver' || val === 'trial_standard') return 'standard';
   if (val === 'trial' || val === 'evaluation') return 'trial';
   return 'none';
 }
@@ -81,8 +81,9 @@ function isActivePaidLifecycleState(state) {
 
 function computeEntitlements(lifecycleState, plan) {
   const isPaidActive = isActivePaidLifecycleState(lifecycleState);
-  const isPro = isPaidActive && plan === 'professional';
-  const isStd = isPaidActive && plan !== 'professional';
+  const isTrialActive = lifecycleState === 'trial';
+  const isPro = (isPaidActive || isTrialActive) && plan === 'professional';
+  const isStd = (isPaidActive || isTrialActive) && plan !== 'professional';
 
   if (isPro) {
     return {
@@ -112,29 +113,11 @@ function computeEntitlements(lifecycleState, plan) {
       purchaseOrders: false,
       stockGroups: false,
       godowns: false,
-      workspaceExport: false,
+      workspaceExport: true,
       gstPartnerConnect: false,
       gstPartnerInvoicing: false,
       canWrite: true,
       maxWorkspaces: null,
-    };
-  }
-
-  if (lifecycleState === 'trial') {
-    return {
-      maxDevices: 1,
-      multiPcAccess: false,
-      dualSync: true,
-      hsnSummary: true,
-      gstrReports: true,
-      purchaseOrders: true,
-      stockGroups: true,
-      godowns: true,
-      workspaceExport: true,
-      gstPartnerConnect: true,
-      gstPartnerInvoicing: true,
-      canWrite: true,
-      maxWorkspaces: 1,
     };
   }
 
@@ -147,7 +130,7 @@ function computeEntitlements(lifecycleState, plan) {
     purchaseOrders: false,
     stockGroups: false,
     godowns: false,
-    workspaceExport: false,
+    workspaceExport: true,
     gstPartnerConnect: false,
     gstPartnerInvoicing: false,
     canWrite: false,

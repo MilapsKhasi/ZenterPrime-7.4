@@ -49,7 +49,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       return 'text-violet-600 dark:text-violet-400';
     }
     // Stock: Teal blue
-    if (path.startsWith('/stock')) {
+    if (path.startsWith('/stock') || path.startsWith('/godowns')) {
       return 'text-teal-600 dark:text-teal-400';
     }
     // Parties: Orange

@@ -125,51 +125,51 @@ export const PLAN_CATALOG: Record<PaidPlanId, PlanPricingTier> = {
   standard: {
     id: 'standard',
     name: 'Standard',
-    tagline: 'Core accounting, billing, inventory & GST essentials for 1 Windows PC',
+    tagline: 'Core GST billing, ledgers, stock summary, charges & Excel import for 1 Windows PC',
     maxDevices: 1,
-    deviceLabel: '1 Windows PC access',
+    deviceLabel: '1 windows PC access',
     pricing: {
       monthly: 499,
       yearly: 4999,
       lifetime: 24999
     },
     features: [
-      '1 Windows PC access (transferable via License Beacon)',
-      'Sales Invoices, Purchase Bills & Delivery Challans',
-      'Parties, Masters, Cashbook & Payments',
-      'Core Stock Management & Standard Reports',
-      'Multi-Workspace support'
+      '1 windows PC access',
+      'GST Invoices',
+      'Party-wise Ledger Reports',
+      'Item-wise Stock Summary',
+      'On-invoice Charges module',
+      'Import from Excel ( BETA )',
+      'Export workspace data'
     ]
   },
   professional: {
     id: 'professional',
     name: 'Professional',
-    tagline: 'Multi-PC, dual sync, full GST compliance & advanced inventory ERP',
+    tagline: 'Multi-PC access, dual sync, full GSTR/HSN compliance, inventory modules & GST workspace linking',
     maxDevices: 5,
-    deviceLabel: 'Multiple Windows PC access (up to 5 PCs)',
+    deviceLabel: 'Multiple windows PC access',
     pricing: {
       monthly: 999,
       yearly: 9999,
       lifetime: 49999
     },
     features: [
-      'Multiple Windows PC access',
-      'Online & Offline Dual Sync',
-      'HSN-wise Summary Reports',
-      'GSTR-1, GSTR-2B/2A & GSTR-3B Reports',
-      'Purchase Orders Module',
-      'Stock Groups Module',
-      'Godown / Multi-Warehouse Module',
-      'Workspace Data Export',
-      'Connect Registered GST Workspace with Unregistered Workspace',
-      'Generate GST Invoices in Connected Unregistered Workspace'
+      'All included in Standard plan',
+      'Multiple windows PC access',
+      'Online and Offline dual sync',
+      'HSN-wise Summary',
+      'GSTR-1, 2B/2A, 3B reports',
+      'Purchase Order, Stock groups, and Godown modules',
+      'Connect one registered GST workspace to another unregistered GST workspace',
+      'Generate GST Invoice in unregistered GST workspace connected with GST registered workspace'
     ]
   }
 };
 
 export const ENTITLEMENT_LABELS: Record<
   EntitlementKey,
-  { title: string; description: string; requiredPlan: 'Professional' }
+  { title: string; description: string; requiredPlan: 'Standard' | 'Professional' }
 > = {
   multiPcAccess: {
     title: 'Multiple Windows PC Access',
@@ -209,7 +209,7 @@ export const ENTITLEMENT_LABELS: Record<
   workspaceExport: {
     title: 'Workspace Data Export',
     description: 'Export complete workspace ledgers, invoices, bills, and inventory snapshots.',
-    requiredPlan: 'Professional'
+    requiredPlan: 'Standard'
   },
   gstPartnerConnect: {
     title: 'GST Partner Workspace Connection',
@@ -244,10 +244,95 @@ export function isDeveloperFlagEnabled(value: unknown): boolean {
 
 export function normalizePlanId(rawPlan?: string | null): LicensePlanId {
   const val = String(rawPlan || '').trim().toLowerCase();
-  if (val === 'professional' || val === 'advanced' || val === 'pro') return 'professional';
-  if (val === 'standard' || val === 'basic' || val === 'silver') return 'standard';
+  if (val === 'professional' || val === 'advanced' || val === 'pro' || val === 'trial_professional') {
+    return 'professional';
+  }
+  if (val === 'standard' || val === 'basic' || val === 'silver' || val === 'trial_standard') {
+    return 'standard';
+  }
   if (val === 'trial' || val === 'evaluation') return 'trial';
   return 'none';
+}
+
+export function parseTrialPlanFromProfile(rawLicenseType?: string | null): PaidPlanId | null {
+  const val = String(rawLicenseType || '').trim().toLowerCase();
+  if (val === 'trial_professional') return 'professional';
+  if (val === 'trial_standard') return 'standard';
+  return null;
+}
+
+const TRIAL_PLAN_STORAGE_PREFIX = 'zenter_trial_plan_';
+
+export function getStoredTrialPlan(userId?: string | null): PaidPlanId | null {
+  if (typeof window === 'undefined' || !userId) return null;
+  try {
+    const val = localStorage.getItem(`${TRIAL_PLAN_STORAGE_PREFIX}${userId}`);
+    if (val === 'standard' || val === 'professional') return val;
+  } catch {}
+  return null;
+}
+
+export function saveStoredTrialPlan(userId: string, plan: PaidPlanId): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    localStorage.setItem(`${TRIAL_PLAN_STORAGE_PREFIX}${userId}`, plan);
+  } catch {}
+}
+
+export async function fetchAccountTrialPlan(userId: string): Promise<PaidPlanId | null> {
+  if (!userId) return null;
+  const cached = getStoredTrialPlan(userId);
+  if (isEffectivelyOffline()) {
+    return cached;
+  }
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('license_type')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (!error && data) {
+      const fromProfile = parseTrialPlanFromProfile(data.license_type);
+      if (fromProfile) {
+        saveStoredTrialPlan(userId, fromProfile);
+        return fromProfile;
+      }
+      // Explicitly unselected ('evaluation' / empty) on server overrides stale local cache
+      const rawType = String(data.license_type || '').trim().toLowerCase();
+      if (!rawType || rawType === 'evaluation' || rawType === 'trial') {
+        return cached;
+      }
+    }
+  } catch {}
+  return cached;
+}
+
+export async function persistAccountTrialPlan(
+  userId: string,
+  plan: PaidPlanId
+): Promise<{ success: boolean; error?: string }> {
+  if (!userId) {
+    return { success: false, error: 'Account session not found.' };
+  }
+  const dbValue = plan === 'professional' ? 'trial_professional' : 'trial_standard';
+  saveStoredTrialPlan(userId, plan);
+
+  if (!isEffectivelyOffline()) {
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ license_type: dbValue })
+        .eq('id', userId);
+      if (error) {
+        console.warn('[Licensing] Could not persist trial plan to profiles.license_type:', error.message);
+      }
+    } catch (err: any) {
+      console.warn('[Licensing] Error persisting trial plan to profile:', err?.message || err);
+    }
+  }
+
+  return { success: true };
 }
 
 export function computeEntitlements(
@@ -255,8 +340,9 @@ export function computeEntitlements(
   plan: LicensePlanId
 ): LicenseEntitlements {
   const isPaidActive = isActivePaidLifecycleState(lifecycleState);
-  const isPro = isPaidActive && plan === 'professional';
-  const isStd = isPaidActive && plan !== 'professional';
+  const isTrialActive = lifecycleState === 'trial';
+  const isPro = (isPaidActive || isTrialActive) && plan === 'professional';
+  const isStd = (isPaidActive || isTrialActive) && plan !== 'professional';
 
   if (isPro) {
     return {
@@ -286,29 +372,11 @@ export function computeEntitlements(
       purchaseOrders: false,
       stockGroups: false,
       godowns: false,
-      workspaceExport: false,
+      workspaceExport: true,
       gstPartnerConnect: false,
       gstPartnerInvoicing: false,
       canWrite: true,
       maxWorkspaces: null
-    };
-  }
-
-  if (lifecycleState === 'trial') {
-    return {
-      maxDevices: 1,
-      multiPcAccess: false,
-      dualSync: true,
-      hsnSummary: true,
-      gstrReports: true,
-      purchaseOrders: true,
-      stockGroups: true,
-      godowns: true,
-      workspaceExport: true,
-      gstPartnerConnect: true,
-      gstPartnerInvoicing: true,
-      canWrite: true,
-      maxWorkspaces: 1
     };
   }
 
@@ -322,7 +390,7 @@ export function computeEntitlements(
     purchaseOrders: false,
     stockGroups: false,
     godowns: false,
-    workspaceExport: false,
+    workspaceExport: true,
     gstPartnerConnect: false,
     gstPartnerInvoicing: false,
     canWrite: false,

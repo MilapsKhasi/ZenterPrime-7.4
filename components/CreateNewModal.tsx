@@ -287,21 +287,45 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleSelectOption('purchase_order')}
-                  className="flex items-center justify-between p-3 rounded-lg border border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900 hover:border-indigo-500 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/20 text-left transition-all cursor-pointer group"
-                >
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2 rounded-md bg-indigo-100/60 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400">
-                      <ShoppingCart className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">Purchase Order</h4>
-                      <p className="text-[10px] text-slate-400">Create new purchase order</p>
-                    </div>
-                  </div>
-                </button>
+                {(() => {
+                  const locked = !hasEntitlement('purchaseOrders');
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectOption('purchase_order')}
+                      className={`flex items-center justify-between p-3 rounded-lg border text-left transition-all cursor-pointer group ${
+                        locked
+                          ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                          : 'border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900 hover:border-indigo-500 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/20'
+                      }`}
+                    >
+                      <div className="flex items-center space-x-3">
+                        <div
+                          className={`p-2 rounded-md ${
+                            locked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'
+                              : 'bg-indigo-100/60 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400'
+                          }`}
+                        >
+                          <ShoppingCart className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4
+                            className={`text-xs font-bold ${
+                              locked
+                                ? 'text-slate-400 dark:text-slate-500'
+                                : 'text-slate-800 dark:text-slate-200 group-hover:text-indigo-600 dark:group-hover:text-indigo-400'
+                            }`}
+                          >
+                            Purchase Order
+                          </h4>
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500">Create new purchase order</p>
+                        </div>
+                      </div>
+                      {locked && <Crown className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 
@@ -330,37 +354,85 @@ export const CreateNewModal: React.FC<CreateNewModalProps> = ({ isOpen, onClose,
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleSelectOption('stock_group')}
-                  className="flex items-center justify-between p-3 rounded-lg border border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900 hover:border-sky-500 hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-left transition-all cursor-pointer group"
-                >
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2 rounded-md bg-sky-100/60 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400">
-                      <FolderPlus className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400">Stock Group</h4>
-                      <p className="text-[10px] text-slate-400">Organize stock categories</p>
-                    </div>
-                  </div>
-                </button>
+                {(() => {
+                  const locked = !hasEntitlement('stockGroups');
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectOption('stock_group')}
+                      className={`flex items-center justify-between p-3 rounded-lg border text-left transition-all cursor-pointer group ${
+                        locked
+                          ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                          : 'border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900 hover:border-sky-500 hover:bg-sky-50/50 dark:hover:bg-sky-950/20'
+                      }`}
+                    >
+                      <div className="flex items-center space-x-3">
+                        <div
+                          className={`p-2 rounded-md ${
+                            locked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'
+                              : 'bg-sky-100/60 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400'
+                          }`}
+                        >
+                          <FolderPlus className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4
+                            className={`text-xs font-bold ${
+                              locked
+                                ? 'text-slate-400 dark:text-slate-500'
+                                : 'text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400'
+                            }`}
+                          >
+                            Stock Group
+                          </h4>
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500">Organize stock categories</p>
+                        </div>
+                      </div>
+                      {locked && <Crown className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />}
+                    </button>
+                  );
+                })()}
 
-                <button
-                  type="button"
-                  onClick={() => handleSelectOption('stock_godown')}
-                  className="flex items-center justify-between p-3 rounded-lg border border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900 hover:border-sky-500 hover:bg-sky-50/50 dark:hover:bg-sky-950/20 text-left transition-all cursor-pointer group"
-                >
-                  <div className="flex items-center space-x-3">
-                    <div className="p-2 rounded-md bg-sky-100/60 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400">
-                      <Building className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400">Stock Godown</h4>
-                      <p className="text-[10px] text-slate-400">Manage warehouse locations</p>
-                    </div>
-                  </div>
-                </button>
+                {(() => {
+                  const locked = !hasEntitlement('godowns');
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectOption('stock_godown')}
+                      className={`flex items-center justify-between p-3 rounded-lg border text-left transition-all cursor-pointer group ${
+                        locked
+                          ? 'border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                          : 'border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-900 hover:border-sky-500 hover:bg-sky-50/50 dark:hover:bg-sky-950/20'
+                      }`}
+                    >
+                      <div className="flex items-center space-x-3">
+                        <div
+                          className={`p-2 rounded-md ${
+                            locked
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500'
+                              : 'bg-sky-100/60 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400'
+                          }`}
+                        >
+                          <Building className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4
+                            className={`text-xs font-bold ${
+                              locked
+                                ? 'text-slate-400 dark:text-slate-500'
+                                : 'text-slate-800 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400'
+                            }`}
+                          >
+                            Stock Godown
+                          </h4>
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500">Manage warehouse locations</p>
+                        </div>
+                      </div>
+                      {locked && <Crown className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 

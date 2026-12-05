@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
-import { LayoutDashboard, Users, UserSquare2, BadgeIndianRupee, Package, BarChart3, Settings as SettingsIcon, ShoppingCart, ReceiptText, Percent, BookOpen, ChevronDown, Building2, Menu, LogOut, Edit, Trash2, Save, Plus, ShieldCheck, AlertTriangle, MonitorPlay, Wallet, Contact, FileText, ArrowDownCircle, ArrowUpCircle, ArrowDown, ArrowUp, FolderPlus, Building, Crown, Lock, Search, FileSpreadsheet, Truck, Sun, Moon, Download } from 'lucide-react';
+import { LayoutDashboard, Users, UserSquare2, BadgeIndianRupee, Package, BarChart3, Settings as SettingsIcon, ShoppingCart, ReceiptText, Percent, BookOpen, ChevronDown, Building2, Menu, LogOut, Edit, Trash2, Save, Plus, ShieldCheck, AlertTriangle, MonitorPlay, Wallet, Contact, FileText, ArrowDownCircle, ArrowUpCircle, ArrowDown, ArrowUp, FolderPlus, Building, Crown, Lock, Search, FileSpreadsheet, Truck, Sun, Moon, Download, Clock } from 'lucide-react';
 import { supabase, getAuthUser } from '../lib/supabase';
 import { useCompany } from '../context/CompanyContext';
 import { useLicense } from '../context/LicenseContext';
@@ -32,8 +32,19 @@ const Layout = () => {
   const [isImportExcelOpen, setIsImportExcelOpen] = useState(false);
   const [isExportDataOpen, setIsExportDataOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'business' | 'license'>('business');
   const { activeCompany, setCompany } = useCompany();
-  const { isWorkspaceLimitReached, devMode, isReadOnly, hasEntitlement } = useLicense();
+  const {
+    isWorkspaceLimitReached,
+    devMode,
+    isReadOnly,
+    hasEntitlement,
+    lifecycleState,
+    daysRemaining,
+    isExpired,
+    isLicenseResolved,
+    plan,
+  } = useLicense();
   const { verifyAction } = useSecurityDemo();
   const navigate = useNavigate();
   const location = useLocation();
@@ -513,6 +524,56 @@ const Layout = () => {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            {/* 14-Day Trial Status Badge (Left side of Import Data) */}
+            {!devMode &&
+              isLicenseResolved &&
+              (lifecycleState === 'trial' ||
+                (isExpired &&
+                  lifecycleState !== 'active_monthly' &&
+                  lifecycleState !== 'active_yearly' &&
+                  lifecycleState !== 'active_lifetime')) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsInitialTab('license');
+                    setIsSettingsModalOpen(true);
+                  }}
+                  className={`h-[34px] px-3 rounded-[4px] font-medium text-[13px] flex items-center gap-2 whitespace-nowrap tabular-nums transition-colors border-none cursor-pointer ${
+                    lifecycleState === 'trial' && !isExpired
+                      ? 'bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100'
+                      : 'bg-rose-100 hover:bg-rose-200/80 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300'
+                  }`}
+                  title={
+                    lifecycleState === 'trial' && !isExpired
+                      ? `14-Day Free Trial (${plan === 'professional' ? 'Professional' : 'Standard'}) · ${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'} remaining. Click to view license details.`
+                      : '14-Day Free Trial Expired. Click to open License Settings.'
+                  }
+                >
+                  {lifecycleState === 'trial' && !isExpired ? (
+                    <>
+                      <Clock
+                        className={`w-4 h-4 shrink-0 stroke-[1.75] ${
+                          daysRemaining <= 5
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-[#4338ca] dark:text-indigo-300'
+                        }`}
+                      />
+                      <span className="hidden md:inline">
+                        14-Day Trial · {daysRemaining}d left
+                      </span>
+                      <span className="md:hidden">
+                        {daysRemaining}d Trial
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="w-4 h-4 shrink-0 stroke-[1.75]" />
+                      <span className="hidden sm:inline">Trial Expired</span>
+                    </>
+                  )}
+                </button>
+              )}
+
             {/* Import Data Button */}
             <button
               type="button"
@@ -540,17 +601,7 @@ const Layout = () => {
             {/* Export Data Button */}
             <button
               type="button"
-              onClick={() => {
-                if (!hasEntitlement('workspaceExport')) {
-                  setPremiumNotice({
-                    isOpen: true,
-                    title: 'Workspace Data Export',
-                    edition: 'Professional Edition'
-                  });
-                  return;
-                }
-                setIsExportDataOpen(true);
-              }}
+              onClick={() => setIsExportDataOpen(true)}
               className="h-[34px] px-3.5 rounded-[4px] font-normal text-[13.5px] flex items-center gap-2 whitespace-nowrap transition-colors bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none cursor-pointer"
               title="Export Workspace Data (Excel, CSV, JSON)"
             >
@@ -603,7 +654,10 @@ const Layout = () => {
             {/* Settings Button */}
             <button
               type="button"
-              onClick={() => setIsSettingsModalOpen(true)}
+              onClick={() => {
+                setSettingsInitialTab('business');
+                setIsSettingsModalOpen(true);
+              }}
               className="h-[34px] w-[34px] rounded-[4px] bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none transition-colors cursor-pointer flex items-center justify-center shrink-0"
               title="Workspace Settings"
               aria-label="Workspace Settings"
@@ -678,16 +732,22 @@ const Layout = () => {
                           edition: requiredEdition
                         });
                       }}
-                      className="w-full flex items-center justify-between px-3 py-2 rounded transition-colors text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50/50 dark:hover:bg-amber-950/20 group cursor-pointer"
+                      title={`${item.label} (${requiredEdition})`}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded transition-colors text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 group cursor-pointer"
                     >
                       <div className="flex items-center min-w-0">
-                        <IconComponent className="w-4 h-4 shrink-0 text-amber-500 dark:text-amber-400" />
+                        <IconComponent className="w-4 h-4 shrink-0 text-slate-400 dark:text-slate-500" />
                         {(isSidebarOpen || isMobileMenuOpen) && (
-                          <span className="ml-3 text-[13px] whitespace-nowrap truncate font-medium">{item.label}</span>
+                          <span className="ml-3 text-[13px] whitespace-nowrap truncate font-medium text-slate-400 dark:text-slate-500">
+                            {item.label}
+                          </span>
                         )}
                       </div>
                       {(isSidebarOpen || isMobileMenuOpen) && (
-                        <span className="text-[11px] ml-1 shrink-0" title={`${item.label} (${requiredEdition})`}>👑</span>
+                        <Crown
+                          className="w-3.5 h-3.5 ml-1.5 shrink-0 text-slate-400 dark:text-slate-500"
+                          aria-label={requiredEdition}
+                        />
                       )}
                     </button>
                   );
@@ -750,7 +810,10 @@ const Layout = () => {
           {isSettingsModalOpen && (
             <div className="fixed inset-0 z-[200] flex items-center justify-center p-2 sm:p-5 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
               <div className="w-full max-w-[1080px] h-[90vh] max-h-[760px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-                <Settings onClose={() => setIsSettingsModalOpen(false)} />
+                <Settings
+                  initialTab={settingsInitialTab}
+                  onClose={() => setIsSettingsModalOpen(false)}
+                />
               </div>
             </div>
           )}
@@ -831,7 +894,7 @@ const Layout = () => {
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {premiumNotice.title} 👑
+                {premiumNotice.title}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 This feature is available in <span className="font-bold text-amber-600 dark:text-amber-400">{premiumNotice.edition}</span>.

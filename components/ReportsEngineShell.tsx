@@ -2,7 +2,7 @@ import React, { ReactNode } from 'react';
 import { 
   BarChart3, FileDown, Search, ArrowLeft, Printer, 
   TrendingUp, ShoppingBag, ArrowDownLeft, ArrowUpRight, 
-  Users, Receipt, Loader2, LucideIcon, Boxes, FileCheck
+  Users, Receipt, Loader2, LucideIcon, Boxes, FileCheck, Crown
 } from 'lucide-react';
 import PageHeader from './PageHeader';
 
@@ -41,6 +41,7 @@ export const REPORT_TABS_CONFIG: TabConfig[] = [
 interface ReportsEngineShellProps {
   activeTab: ReportTabId;
   onTabChange: (tab: ReportTabId) => void;
+  lockedTabs?: Partial<Record<ReportTabId, boolean>>;
   headerDateFilter?: ReactNode;
   onExportClick?: () => void;
   isExportDisabled?: boolean;
@@ -52,6 +53,7 @@ interface ReportsEngineShellProps {
 export const ReportsEngineShell: React.FC<ReportsEngineShellProps> = ({
   activeTab,
   onTabChange,
+  lockedTabs,
   headerDateFilter,
   onExportClick,
   isExportDisabled = false,
@@ -96,7 +98,8 @@ export const ReportsEngineShell: React.FC<ReportsEngineShellProps> = ({
             className="w-full lg:w-60 flex lg:flex-col overflow-x-auto lg:overflow-x-visible pb-2 lg:pb-0 gap-1.5 print:hidden shrink-0"
           >
             {REPORT_TABS_CONFIG.map((tab) => {
-              const isCurrent = activeTab === tab.id;
+              const isLocked = Boolean(lockedTabs?.[tab.id]);
+              const isCurrent = !isLocked && activeTab === tab.id;
               const Icon = tab.icon;
               
               let badge: number | undefined = undefined;
@@ -108,24 +111,42 @@ export const ReportsEngineShell: React.FC<ReportsEngineShellProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => onTabChange(tab.id)}
+                  title={isLocked ? `${tab.label} (Professional Edition)` : tab.label}
                   className={`text-left px-3.5 py-2.5 text-xs font-semibold rounded-lg transition-colors flex items-center justify-between cursor-pointer whitespace-nowrap lg:whitespace-normal shrink-0 lg:shrink ${
-                    isCurrent
+                    isLocked
+                      ? 'text-slate-400 dark:text-slate-500 hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
+                      : isCurrent
                       ? 'bg-primary text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
                   }`}
                 >
                   <div className="flex items-center space-x-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isCurrent ? 'text-white' : 'text-slate-400 dark:text-slate-500'}`} />
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isLocked
+                          ? 'text-slate-400 dark:text-slate-500'
+                          : isCurrent
+                          ? 'text-white'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    />
                     <span className="truncate">{tab.label}</span>
                   </div>
-                  {typeof badge === 'number' && badge > 0 && (
-                    <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full ml-2 shrink-0 ${
-                      isCurrent 
-                        ? 'bg-white/20 text-white' 
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                    }`}>
-                      {badge}
-                    </span>
+                  {isLocked ? (
+                    <Crown
+                      className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0 ml-2"
+                      aria-label="Professional Edition"
+                    />
+                  ) : (
+                    typeof badge === 'number' && badge > 0 && (
+                      <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full ml-2 shrink-0 ${
+                        isCurrent 
+                          ? 'bg-white/20 text-white' 
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}>
+                        {badge}
+                      </span>
+                    )
                   )}
                 </button>
               );

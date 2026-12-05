@@ -1,7 +1,7 @@
 {
   "name": "purchase-master",
   "productName": "ZenterPrime",
-  "version": "7.4.0",
+  "version": "7.4.1",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",

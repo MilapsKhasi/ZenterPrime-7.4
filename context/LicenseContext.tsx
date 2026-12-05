@@ -12,13 +12,16 @@ import {
   type LicenseLifecycleState,
   type LicensePlanId,
   type OfflineLicenseValidationResult,
+  type PaidPlanId,
   activateLicenseKey,
   clearAllAccountLicenseCache,
   clearActiveRuntimeLicense,
   computeEntitlements,
   fetchAccountLicenseState,
+  fetchAccountTrialPlan,
   isActivePaidLifecycleState,
   isDeveloperFlagEnabled,
+  persistAccountTrialPlan,
   sendLicenseBeaconHeartbeat,
   setActiveRuntimeLicense,
   transferLicenseBeaconSeat
@@ -53,6 +56,9 @@ export interface TrialInfo {
   accountEmail: string | null;
   lifecycleState: LicenseLifecycleState;
   plan: LicensePlanId;
+  trialPlan: PaidPlanId | null;
+  isTrialPlanResolved: boolean;
+  requiresTrialPlanSelection: boolean;
   billingCycle: BillingCycle;
   priceInr: number | null;
   licenseKeyMasked: string | null;
@@ -64,6 +70,8 @@ export interface TrialInfo {
   licenseError: string | null;
   activateLicense: (licenseKey: string, options?: { forceTransfer?: boolean }) => Promise<LicenseApiResponse>;
   transferLicenseToThisDevice: (releaseDeviceId?: string) => Promise<LicenseApiResponse>;
+  selectTrialPlan: (nextPlan: PaidPlanId) => Promise<{ success: boolean; error?: string }>;
+  switchTrialPlan: (nextPlan: PaidPlanId) => Promise<{ success: boolean; error?: string }>;
 }
 
 const DEFAULT_ENTITLEMENTS: LicenseEntitlements = computeEntitlements('no_paid_license', 'none');
@@ -76,16 +84,33 @@ const DEFAULT_BEACON: LicenseBeaconState = {
 const LicenseContext = createContext<TrialInfo | undefined>(undefined);
 
 function mapPlanToLegacyType(plan: LicensePlanId, lifecycleState: LicenseLifecycleState): 'evaluation' | 'standard' | 'advanced' {
-  if (lifecycleState === 'trial') return 'evaluation';
   if (plan === 'professional') return 'advanced';
   if (plan === 'standard') return 'standard';
+  if (lifecycleState === 'trial') return 'evaluation';
   return 'evaluation';
+}
+
+function applyTrialPlanToSnapshot(
+  snap: AccountLicenseSnapshot,
+  chosenTrialPlan: PaidPlanId | null
+): AccountLicenseSnapshot {
+  if (isDeveloperFlagEnabled(snap.isDeveloper) || snap.lifecycleState !== 'trial') {
+    return snap;
+  }
+  const resolvedPlan: LicensePlanId = chosenTrialPlan || 'trial';
+  return {
+    ...snap,
+    plan: resolvedPlan,
+    entitlements: computeEntitlements('trial', chosenTrialPlan || 'standard')
+  };
 }
 
 export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { currentUserId, isDeviceVerified } = useDeviceVerification();
 
   const [snapshot, setSnapshot] = useState<AccountLicenseSnapshot | null>(null);
+  const [trialPlan, setTrialPlan] = useState<PaidPlanId | null>(null);
+  const [isTrialPlanResolved, setIsTrialPlanResolved] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [hasResolvedLicense, setHasResolvedLicense] = useState<boolean>(false);
   const [warningDismissed, setWarningDismissed] = useState<boolean>(false);
@@ -115,6 +140,8 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (prevUserId && prevUserId !== currentUserId) {
       clearActiveRuntimeLicense();
       setSnapshot(null);
+      setTrialPlan(null);
+      setIsTrialPlanResolved(false);
       setHasResolvedLicense(false);
       setDevModeOverride(false);
       setOfflineFallback(false);
@@ -126,6 +153,8 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!currentUserId) {
       clearActiveRuntimeLicense();
       setSnapshot(null);
+      setTrialPlan(null);
+      setIsTrialPlanResolved(false);
       setHasResolvedLicense(false);
       setDevModeOverride(false);
       setOfflineFallback(false);
@@ -142,6 +171,8 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!currentUserId) {
         clearActiveRuntimeLicense();
         setSnapshot(null);
+        setTrialPlan(null);
+        setIsTrialPlanResolved(false);
         setHasResolvedLicense(false);
         setDevModeOverride(false);
         setOfflineFallback(false);
@@ -156,7 +187,20 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const result = await fetchAccountLicenseState(currentUserId);
       if (result.success && result.snapshot && result.snapshot.userId === currentUserId) {
-        applySnapshotState(currentUserId, result.snapshot);
+        const baseSnap = result.snapshot;
+        let effectiveSnap = baseSnap;
+
+        if (!isDeveloperFlagEnabled(baseSnap.isDeveloper) && baseSnap.lifecycleState === 'trial') {
+          const chosen = await fetchAccountTrialPlan(currentUserId);
+          setTrialPlan(chosen);
+          setIsTrialPlanResolved(true);
+          effectiveSnap = applyTrialPlanToSnapshot(baseSnap, chosen);
+        } else {
+          setTrialPlan(null);
+          setIsTrialPlanResolved(true);
+        }
+
+        applySnapshotState(currentUserId, effectiveSnap);
         setOfflineFallback(Boolean(result.offlineFallback));
         setOfflineValidation(result.offlineValidation || null);
         setLicenseError(null);
@@ -166,14 +210,28 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setOfflineValidation(result.offlineValidation || null);
         setLicenseError(result.error || 'Unable to verify account license.');
         if (result.offlineValidation?.snapshot && result.offlineValidation.snapshot.userId === currentUserId) {
-          applySnapshotState(currentUserId, result.offlineValidation.snapshot);
+          const offlineSnap = result.offlineValidation.snapshot;
+          let effectiveSnap = offlineSnap;
+          if (!isDeveloperFlagEnabled(offlineSnap.isDeveloper) && offlineSnap.lifecycleState === 'trial') {
+            const chosen = await fetchAccountTrialPlan(currentUserId);
+            setTrialPlan(chosen);
+            setIsTrialPlanResolved(true);
+            effectiveSnap = applyTrialPlanToSnapshot(offlineSnap, chosen);
+          } else {
+            setTrialPlan(null);
+            setIsTrialPlanResolved(true);
+          }
+          applySnapshotState(currentUserId, effectiveSnap);
         } else {
+          setTrialPlan(null);
+          setIsTrialPlanResolved(true);
           applySnapshotState(currentUserId, null);
         }
       }
     } catch (err: any) {
       console.error('[LicenseContext] License refresh error:', err);
       setLicenseError('Unable to verify account license.');
+      setIsTrialPlanResolved(true);
     } finally {
       setHasResolvedLicense(true);
       setLoading(false);
@@ -219,6 +277,8 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     async (licenseKey: string, options?: { forceTransfer?: boolean }): Promise<LicenseApiResponse> => {
       const res = await activateLicenseKey(licenseKey, options);
       if (res.success && res.snapshot && (!currentUserId || res.snapshot.userId === currentUserId)) {
+        setTrialPlan(null);
+        setIsTrialPlanResolved(true);
         applySnapshotState(res.snapshot.userId, res.snapshot);
         setOfflineFallback(false);
         setOfflineValidation(null);
@@ -241,6 +301,36 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return res;
     },
     [currentUserId, applySnapshotState]
+  );
+
+  const commitTrialPlanSelection = useCallback(
+    async (nextPlan: PaidPlanId): Promise<{ success: boolean; error?: string }> => {
+      if (!currentUserId) {
+        return { success: false, error: 'Account session not found. Please sign in again.' };
+      }
+      const res = await persistAccountTrialPlan(currentUserId, nextPlan);
+      if (!res.success) {
+        return res;
+      }
+      setTrialPlan(nextPlan);
+      setIsTrialPlanResolved(true);
+      if (snapshot && snapshot.userId === currentUserId) {
+        const updatedSnap = applyTrialPlanToSnapshot(snapshot, nextPlan);
+        applySnapshotState(currentUserId, updatedSnap);
+      }
+      return { success: true };
+    },
+    [currentUserId, snapshot, applySnapshotState]
+  );
+
+  const selectTrialPlan = useCallback(
+    async (nextPlan: PaidPlanId) => commitTrialPlanSelection(nextPlan),
+    [commitTrialPlanSelection]
+  );
+
+  const switchTrialPlan = useCallback(
+    async (nextPlan: PaidPlanId) => commitTrialPlanSelection(nextPlan),
+    [commitTrialPlanSelection]
   );
 
   // Developer controls (strictly honored only if backend marked account as isDeveloper)
@@ -289,7 +379,11 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const rawLifecycleState: LicenseLifecycleState = isBackendDeveloper
     ? 'active_lifetime'
     : (snapshot?.lifecycleState || 'no_paid_license');
-  const plan: LicensePlanId = isBackendDeveloper ? 'professional' : (snapshot?.plan || 'none');
+  const plan: LicensePlanId = isBackendDeveloper
+    ? 'professional'
+    : rawLifecycleState === 'trial'
+    ? (trialPlan || 'trial')
+    : (snapshot?.plan || 'none');
   const billingCycle: BillingCycle = isBackendDeveloper ? 'lifetime' : (snapshot?.billingCycle || null);
   const expiresAt: string | null = isBackendDeveloper ? null : (snapshot?.expiresAt || null);
   const createdAt: string | null = snapshot?.startsAt || snapshot?.trialStart || null;
@@ -319,7 +413,7 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ? computeEntitlements('active_lifetime', 'professional')
     : isOfflineGraceExpired
     ? DEFAULT_ENTITLEMENTS
-    : computeEntitlements(lifecycleState, plan);
+    : computeEntitlements(lifecycleState, lifecycleState === 'trial' ? (trialPlan || 'standard') : plan);
 
   const beacon: LicenseBeaconState = isBackendDeveloper
     ? {
@@ -363,6 +457,14 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     hasResolvedLicense &&
     (isInactiveState || isOfflineGraceExpired);
   const isReadOnly = !isBackendDeveloper && hasResolvedLicense && (isExpired || !effectiveEntitlements.canWrite);
+
+  const requiresTrialPlanSelection =
+    !isBackendDeveloper &&
+    isLicenseResolved &&
+    isTrialPlanResolved &&
+    lifecycleState === 'trial' &&
+    !isExpired &&
+    trialPlan === null;
 
   const workspaceCount = snapshot?.workspaceCount || 0;
   const maxWorkspaces = effectiveEntitlements.maxWorkspaces;
@@ -410,6 +512,9 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         accountEmail: snapshot?.email || null,
         lifecycleState,
         plan,
+        trialPlan,
+        isTrialPlanResolved,
+        requiresTrialPlanSelection,
         billingCycle,
         priceInr: snapshot?.priceInr ?? null,
         licenseKeyMasked: snapshot?.licenseKeyMasked ?? null,
@@ -420,7 +525,9 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
         offlineValidation,
         licenseError,
         activateLicense,
-        transferLicenseToThisDevice
+        transferLicenseToThisDevice,
+        selectTrialPlan,
+        switchTrialPlan
       }}
     >
       {children}

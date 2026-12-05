@@ -25,6 +25,7 @@ import { SecurityDemoProvider } from './context/SecurityDemoContext';
 import { DeviceVerificationProvider, useDeviceVerification } from './context/DeviceVerificationContext';
 import { DeviceVerificationGate } from './components/DeviceVerificationGate';
 import { LicenseBeaconGate } from './components/LicenseBeaconGate';
+import { TrialPlanGate } from './components/TrialPlanGate';
 import type { EntitlementKey } from './lib/licensing';
 import { DesktopStandaloneTitleBar } from './components/DesktopWindowControls';
 import { isElectron } from './utils/electronHelper';
@@ -361,7 +362,9 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
             authenticated ? (
               <DeviceVerificationGate>
                 <LicenseBeaconGate>
-                  <Companies />
+                  <TrialPlanGate>
+                    <Companies />
+                  </TrialPlanGate>
                 </LicenseBeaconGate>
               </DeviceVerificationGate>
             ) : (
@@ -376,7 +379,9 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
             authenticated ? (
               <DeviceVerificationGate>
                 <LicenseBeaconGate>
-                  {activeCompany ? <Layout /> : <Navigate to="/companies" replace />}
+                  <TrialPlanGate>
+                    {activeCompany ? <Layout /> : <Navigate to="/companies" replace />}
+                  </TrialPlanGate>
                 </LicenseBeaconGate>
               </DeviceVerificationGate>
             ) : (

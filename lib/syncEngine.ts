@@ -18,6 +18,7 @@ import {
   QueuedMutationOp
 } from './idb';
 import { generateUuid } from './offlineTransaction';
+import { getActiveRuntimeLicense, isEntitlementAuthorized } from './licensing';
 
 export type PendingSyncOp = SyncQueueEntry;
 
@@ -730,6 +731,10 @@ export async function processOfflineSyncQueue(options?: {
   }
 
   if (!options?.forceRetry && isEffectivelyOffline()) {
+    return { success: false, processedCount: 0, remainingCount: -1, conflictCount: 0 };
+  }
+
+  if (getActiveRuntimeLicense() && !isEntitlementAuthorized('dualSync')) {
     return { success: false, processedCount: 0, remainingCount: -1, conflictCount: 0 };
   }
 

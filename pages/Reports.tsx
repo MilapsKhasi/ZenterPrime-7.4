@@ -1186,6 +1186,15 @@ const Reports: React.FC = () => {
     setIsPartyLedgerPrintOpen(true);
   };
 
+  useEffect(() => {
+    if (
+      (activeTab === 'GSTR Summary' && !hasEntitlement('gstrReports')) ||
+      (activeTab === 'HSN Summary' && !hasEntitlement('hsnSummary'))
+    ) {
+      setActiveTab('Sales Register');
+    }
+  }, [activeTab, hasEntitlement]);
+
   return (
     <>
       <ExportModal 
@@ -1207,13 +1216,17 @@ const Reports: React.FC = () => {
 
       <ReportsEngineShell
         activeTab={activeTab}
+        lockedTabs={{
+          'GSTR Summary': !hasEntitlement('gstrReports'),
+          'HSN Summary': !hasEntitlement('hsnSummary')
+        }}
         onTabChange={(tab) => {
           if (tab === 'GSTR Summary' && !hasEntitlement('gstrReports')) {
-            setPremiumNotice({ isOpen: true, title: 'GSTR Summary', edition: 'Professional Edition' });
+            setPremiumNotice({ isOpen: true, title: 'GSTR-1, 2B/2A, 3B Reports', edition: 'Professional Edition' });
             return;
           }
           if (tab === 'HSN Summary' && !hasEntitlement('hsnSummary')) {
-            setPremiumNotice({ isOpen: true, title: 'HSN Summary', edition: 'Professional Edition' });
+            setPremiumNotice({ isOpen: true, title: 'HSN-wise Summary', edition: 'Professional Edition' });
             return;
           }
           setActiveTab(tab);
@@ -2038,7 +2051,7 @@ const Reports: React.FC = () => {
         {/* ==================================================================== */}
         {/* VIEW 6: GSTR SUMMARY                                                 */}
         {/* ==================================================================== */}
-        {activeTab === 'GSTR Summary' && (
+        {activeTab === 'GSTR Summary' && hasEntitlement('gstrReports') && (
           <div className="flex flex-col h-full">
             <ReportViewHeader
               title="GSTR Summary"
@@ -2135,7 +2148,7 @@ const Reports: React.FC = () => {
         {/* ==================================================================== */}
         {/* VIEW 7: HSN SUMMARY                                                  */}
         {/* ==================================================================== */}
-        {activeTab === 'HSN Summary' && (
+        {activeTab === 'HSN Summary' && hasEntitlement('hsnSummary') && (
           <div className="flex flex-col h-full">
             <ReportViewHeader
               title="HSN Summary"
@@ -2578,7 +2591,7 @@ const Reports: React.FC = () => {
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {premiumNotice.title} 👑
+                {premiumNotice.title}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 This feature is available in{' '}
