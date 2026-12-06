@@ -293,7 +293,7 @@ const Auth = () => {
 
   return (
     <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
-      <div className="w-full max-w-[1040px] rounded-[32px] p-5 sm:p-7 shadow-2xl transition-all duration-300 bg-[#1865E8] dark:bg-[#144bb3]">
+      <div className="w-full max-w-[1040px] rounded-[15px] p-5 sm:p-7 transition-all duration-300 bg-[#1865E8] dark:bg-[#144bb3]">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch min-h-[500px]">
           {/* Left Column (Brand & Heading) */}
           <div className="md:col-span-5 flex flex-col justify-between py-6 px-4 sm:px-6 text-left">
@@ -336,7 +336,7 @@ const Auth = () => {
           </div>
 
           {/* Right Column (Inner Card Form) */}
-          <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-transparent dark:border-slate-800 rounded-[24px] p-6 sm:p-10 flex flex-col justify-between shadow-sm min-h-[460px] transition-colors">
+          <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-transparent dark:border-slate-800 rounded-[10px] w-[568px] max-w-full h-[500px] overflow-y-auto p-6 sm:p-10 flex flex-col justify-between transition-colors">
             <div>
               <div className="flex items-center gap-4 mb-8">
                 <button

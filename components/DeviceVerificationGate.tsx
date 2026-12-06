@@ -202,7 +202,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
   if (isCheckingDevice) {
     return (
       <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 font-sans transition-colors">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200 dark:border-slate-800 shadow-xl max-w-sm w-full text-center transition-colors">
+        <div className="bg-white dark:bg-slate-900 rounded-[15px] p-8 border border-slate-200 dark:border-slate-800 max-w-sm w-full text-center transition-colors">
           <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1865E8] dark:text-blue-400 flex items-center justify-center mx-auto mb-4 animate-pulse">
             <Loader2 className="w-6 h-6 animate-spin text-[#1865E8] dark:text-blue-400" />
           </div>
@@ -226,7 +226,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
   if (deviceCheckError) {
     return (
       <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 font-sans transition-colors">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200 dark:border-slate-800 shadow-xl max-w-md w-full text-center transition-colors">
+        <div className="bg-white dark:bg-slate-900 rounded-[15px] p-8 border border-slate-200 dark:border-slate-800 max-w-md w-full text-center transition-colors">
           <div className="w-12 h-12 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
             <AlertCircle className="w-6 h-6" />
           </div>
@@ -264,7 +264,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
   if (requiresEnrollment) {
     return (
       <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
-        <div className="w-full max-w-[1040px] rounded-[32px] p-5 sm:p-7 shadow-2xl bg-gradient-to-br from-[#00967A] via-[#028090] to-[#1660E8]">
+        <div className="w-full max-w-[1040px] rounded-[15px] p-5 sm:p-7 bg-gradient-to-br from-[#00967A] via-[#028090] to-[#1660E8]">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch min-h-[500px]">
             <div className="md:col-span-5 flex flex-col justify-between py-6 px-4 sm:px-6 text-left">
               <div>
@@ -291,7 +291,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
               </div>
             </div>
 
-            <div className="md:col-span-7 bg-white dark:bg-slate-900 rounded-[24px] p-6 sm:p-10 flex flex-col justify-between shadow-sm min-h-[460px] text-left transition-colors">
+            <div className="md:col-span-7 bg-white dark:bg-slate-900 rounded-[10px] w-[568px] max-w-full h-[500px] overflow-y-auto p-6 sm:p-10 flex flex-col justify-between text-left transition-colors">
               {errorMessage && (
                 <div className="p-3 mb-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs rounded-xl flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
@@ -372,7 +372,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
   if (requiresVerification) {
     return (
       <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
-        <div className="w-full max-w-[1040px] rounded-[32px] p-5 sm:p-7 shadow-2xl bg-gradient-to-br from-[#00967A] via-[#028090] to-[#1660E8]">
+        <div className="w-full max-w-[1040px] rounded-[15px] p-5 sm:p-7 bg-gradient-to-br from-[#00967A] via-[#028090] to-[#1660E8]">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch min-h-[500px]">
             <div className="md:col-span-5 flex flex-col justify-between py-6 px-4 sm:px-6 text-left">
               <div>
@@ -399,7 +399,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
               </div>
             </div>
 
-            <div className="md:col-span-7 bg-white dark:bg-slate-900 rounded-[24px] p-6 sm:p-10 flex flex-col justify-between shadow-sm min-h-[460px] text-left transition-colors">
+            <div className="md:col-span-7 bg-white dark:bg-slate-900 rounded-[10px] w-[568px] max-w-full h-[500px] overflow-y-auto p-6 sm:p-10 flex flex-col justify-between text-left transition-colors">
               {cooldownSeconds > 0 ? (
                 <div className="p-3.5 mb-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs rounded-xl flex items-start gap-2">
                   <Lock className="w-4 h-4 mr-1 shrink-0 mt-0.5 text-rose-500" />
@@ -478,7 +478,7 @@ export const DeviceVerificationGate: React.FC<{ children: React.ReactNode }> = (
   // Fail-closed fallback: never render children unless explicitly verified
   return (
     <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 font-sans transition-colors">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200 dark:border-slate-800 shadow-xl max-w-sm w-full text-center transition-colors">
+      <div className="bg-white dark:bg-slate-900 rounded-[15px] p-8 border border-slate-200 dark:border-slate-800 max-w-sm w-full text-center transition-colors">
         <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#1865E8] dark:text-blue-400 flex items-center justify-center mx-auto mb-4">
           <Loader2 className="w-6 h-6 animate-spin text-[#1865E8] dark:text-blue-400" />
         </div>

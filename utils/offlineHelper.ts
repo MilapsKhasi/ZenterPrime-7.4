@@ -23,7 +23,7 @@ export const fetchFullWorkspaceBackup = async () => {
   const tables = [
     'companies', 'sales_invoices', 'purchase_bills', 'purchase_orders',
     'delivery_challans', 'customers', 'vendors', 'stock_items',
-    'stock_groups', 'stock_godowns', 'cashbooks', 'duties_taxes'
+    'stock_groups', 'godowns', 'cashbooks', 'duties_taxes'
   ];
 
   const backup: { [key: string]: any[] } = {};

@@ -459,6 +459,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
         supabase.from('purchase_orders').select('id, order_number, supplier_name, date').eq('is_deleted', true).eq('company_id', cid),
         supabase.from('delivery_challans').select('id, challan_number, customer_name, date').eq('is_deleted', true).eq('company_id', cid),
         supabase.from('stock_groups').select('id, name').eq('is_deleted', true).eq('company_id', cid),
+        supabase.from('godowns').select('id, name').eq('is_deleted', true).eq('company_id', cid),
       ];
 
       const results = (await Promise.all(queries)) as any[];
@@ -476,6 +477,7 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
       results[9]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Purchase Orders', label: `${i.order_number} (${i.supplier_name})`, table: 'purchase_orders' }));
       results[10]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Delivery Challans', label: `${i.challan_number} (${i.customer_name})`, table: 'delivery_challans' }));
       results[11]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Stock Groups', label: i.name, table: 'stock_groups' }));
+      results[12]?.data?.forEach((i: any) => allItems.push({ ...i, origin: 'Godowns', label: i.name, table: 'godowns' }));
 
       setDeletedItems(allItems);
     } catch (err) {

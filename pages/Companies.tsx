@@ -1,37 +1,64 @@
-
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Building2, Plus, Search, Loader2, LogOut, ArrowRight, Edit, Trash2, Save, Sun, Moon } from 'lucide-react';
+import {
+  Plus,
+  Search,
+  Loader2,
+  LogOut,
+  Edit,
+  Trash2,
+  Save,
+  Sun,
+  Moon,
+  ChevronDown,
+  User,
+  AlertCircle,
+  X,
+} from 'lucide-react';
 import Modal from '../components/Modal';
-import Logo from '../components/Logo';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
+import MyAccountModal from '../components/MyAccountModal';
 import { supabase, getAuthUser } from '../lib/supabase';
 import { useCompany } from '../context/CompanyContext';
 import { useLicense } from '../context/LicenseContext';
 import { useSecurityDemo } from '../context/SecurityDemoContext';
 import { validateGstin } from '../utils/helpers';
 import { performAppSignOut } from '../lib/deviceAuth';
+import { isElectron } from '../utils/electronHelper';
 
 const Companies = () => {
-  const { isWorkspaceLimitReached } = useLicense();
+  const { isWorkspaceLimitReached, accountEmail } = useLicense();
   const { verifyAction } = useSecurityDemo();
   const [companies, setCompanies] = useState<any[]>([]);
+  const [userEmail, setUserEmail] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCompany, setEditingCompany] = useState<any>(null);
   const [formData, setFormData] = useState({ name: '', gstin: '', address: '' });
+  const [formError, setFormError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<{ isOpen: boolean; company: any | null }>({
     isOpen: false,
-    company: null
+    company: null,
   });
-  
+
+  // Header account dropdown & My Account modal state
+  const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
   const navigate = useNavigate();
   const { activeCompany, setCompany } = useCompany();
+  const desktopMode = isElectron();
+
   const [isDarkMode, setIsDarkMode] = useState(() => {
-    return document.documentElement.classList.contains('dark') || localStorage.getItem('app_theme') === 'dark';
+    return (
+      document.documentElement.classList.contains('dark') ||
+      localStorage.getItem('app_theme') === 'dark'
+    );
   });
 
   useEffect(() => {
@@ -49,6 +76,29 @@ const Companies = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!isAccountMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsAccountMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isAccountMenuOpen]);
+
   const toggleTheme = () => {
     const nextDark = !isDarkMode;
     setIsDarkMode(nextDark);
@@ -58,6 +108,7 @@ const Companies = () => {
   };
 
   const handleSignOut = async () => {
+    setIsAccountMenuOpen(false);
     await performAppSignOut();
   };
 
@@ -68,6 +119,9 @@ const Companies = () => {
       if (!user) {
         setCompanies([]);
         return;
+      }
+      if (user.email) {
+        setUserEmail(user.email);
       }
       const isRealUser = user.id !== 'local-user-1';
 
@@ -103,10 +157,13 @@ const Companies = () => {
     };
   }, []);
 
+  const displayEmail = userEmail || accountEmail || 'Account';
+
   const handleOpenCreate = () => {
     verifyAction('Create Workspace', () => {
       setEditingCompany(null);
       setFormData({ name: '', gstin: '', address: '' });
+      setFormError(null);
       setIsModalOpen(true);
     });
   };
@@ -114,7 +171,12 @@ const Companies = () => {
   const handleOpenEdit = (e: React.MouseEvent, company: any) => {
     e.stopPropagation();
     setEditingCompany(company);
-    setFormData({ name: company.name, gstin: company.gstin || '', address: company.address || '' });
+    setFormData({
+      name: company.name,
+      gstin: company.gstin || '',
+      address: company.address || '',
+    });
+    setFormError(null);
     setIsModalOpen(true);
   };
 
@@ -125,10 +187,13 @@ const Companies = () => {
 
   const handleCreateOrUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     if (!formData.name.trim()) return;
     if (formData.gstin && formData.gstin.trim().length > 0) {
       if (!validateGstin(formData.gstin)) {
-        alert("Invalid GSTIN number! The GSTIN entered is not a valid, current, and registered GSTIN checked against gst.gov.in portal records. Please enter a valid 15-digit GSTIN or leave it blank.");
+        setFormError(
+          'Invalid GSTIN number. Please enter a valid 15-digit GSTIN or leave this field blank.'
+        );
         return;
       }
     }
@@ -136,31 +201,37 @@ const Companies = () => {
 
     try {
       const user = await getAuthUser();
-      if (!user) throw new Error("Auth Session Not Found");
+      if (!user) throw new Error('Authentication session not found.');
 
       const payload = {
         name: formData.name.trim().toUpperCase(),
         gstin: formData.gstin.trim().toUpperCase(),
         address: formData.address.trim(),
         user_id: user.id,
-        created_by: user.id
+        created_by: user.id,
       };
 
       let error;
       if (editingCompany) {
-        const { error: err } = await supabase.from('companies').update(payload).eq('id', editingCompany.id);
+        const { error: err } = await supabase
+          .from('companies')
+          .update(payload)
+          .eq('id', editingCompany.id);
         error = err;
       } else {
-        const { error: err } = await supabase.from('companies').insert([{ ...payload, is_deleted: false }]).select();
+        const { error: err } = await supabase
+          .from('companies')
+          .insert([{ ...payload, is_deleted: false }])
+          .select();
         error = err;
       }
 
       if (error) throw error;
-      
+
       setIsModalOpen(false);
       loadData();
     } catch (err: any) {
-      alert(`Operation Failed: ${err.message}`);
+      setFormError(err?.message || 'Unable to save workspace right now.');
     } finally {
       setCreating(false);
     }
@@ -170,6 +241,7 @@ const Companies = () => {
     if (!deleteDialog.company) return;
     const targetComp = deleteDialog.company;
     setDeleteDialog({ isOpen: false, company: null });
+    setPageError(null);
 
     verifyAction('Delete Company', async () => {
       try {
@@ -177,17 +249,17 @@ const Companies = () => {
           .from('companies')
           .update({ is_deleted: true })
           .eq('id', targetComp.id);
-        
+
         if (error) throw error;
-        
+
         if (activeCompany?.id === targetComp.id) {
-            localStorage.removeItem('activeCompanyId');
-            localStorage.removeItem('activeCompanyName');
+          localStorage.removeItem('activeCompanyId');
+          localStorage.removeItem('activeCompanyName');
         }
-        
+
         loadData();
       } catch (err: any) {
-        alert(`Delete Failed: ${err.message}`);
+        setPageError(`Delete failed: ${err?.message || 'Unknown error'}`);
       }
     });
   };
@@ -197,164 +269,359 @@ const Companies = () => {
     navigate('/', { replace: true });
   };
 
-  const filteredCompanies = companies.filter(c =>
-    c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    c.gstin?.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredCompanies = companies.filter(
+    (c) =>
+      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      c.gstin?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      c.address?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   return (
-    <div className="flex flex-col h-screen bg-[#F7F8FC] dark:bg-slate-950 overflow-hidden font-sans text-slate-900 dark:text-slate-100 transition-colors">
-      <header className="h-auto min-h-[4rem] border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between px-4 sm:px-6 py-4 sm:py-0 shrink-0 bg-white dark:bg-slate-900 gap-4">
-        <div className="flex items-center justify-between w-full sm:w-auto">
-          <div className="flex items-center space-x-2">
-            <Logo size={32} />
-            <div className="flex items-center px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-md bg-slate-50 dark:bg-slate-800">
-              <span className="text-[10px] font-medium text-slate-400 dark:text-slate-300 capitalize tracking-widest mr-2">Workspaces</span>
-            </div>
+    <div
+      className={`flex flex-col ${
+        desktopMode ? 'h-full min-h-full' : 'min-h-screen'
+      } bg-[#F7F8FC] dark:bg-slate-950 font-sans text-slate-900 dark:text-slate-100`}
+    >
+      {/* Unified Header — matches Windows title bar & screen background */}
+      <header className="w-full shrink-0 bg-[#F7F8FC] dark:bg-slate-950 border-b border-slate-200/70 dark:border-slate-800/80">
+        <div className="max-w-5xl mx-auto px-5 sm:px-8 h-14 flex items-center justify-between gap-4">
+          {/* Account Email Dropdown */}
+          <div className="relative" ref={accountMenuRef}>
+            <button
+              type="button"
+              onClick={() => setIsAccountMenuOpen((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={isAccountMenuOpen}
+              className="flex items-center gap-2 px-2.5 py-1.5 -ml-2.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors cursor-pointer max-w-[280px] sm:max-w-sm"
+            >
+              <span className="w-6 h-6 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                <User className="w-3.5 h-3.5" />
+              </span>
+              <span className="truncate font-normal text-slate-800 dark:text-slate-100">
+                {displayEmail}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0 ${
+                  isAccountMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isAccountMenuOpen && (
+              <div
+                role="menu"
+                className="absolute left-0 mt-1.5 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md shadow-lg py-1 z-50"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsAccountMenuOpen(false);
+                    setIsAccountModalOpen(true);
+                  }}
+                  className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <User className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+                  <span>My account</span>
+                </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleSignOut}
+                  className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-slate-700 dark:text-slate-200 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 text-slate-400 dark:text-slate-500" />
+                  <span>Logout</span>
+                </button>
+              </div>
+            )}
           </div>
-          <div className="sm:hidden flex items-center gap-1.5">
+
+          {/* Right Utility: Theme Toggle */}
+          <div className="flex items-center">
             <button
               type="button"
               onClick={toggleTheme}
-              className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded transition-colors cursor-pointer"
+              className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/70 rounded-md transition-colors cursor-pointer"
               title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
               aria-label={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
               {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <button onClick={handleSignOut} className="p-2 text-slate-400 hover:text-red-500 rounded transition-colors cursor-pointer">
-              <LogOut className="w-4 h-4" />
-            </button>
           </div>
-        </div>
-        <div className="w-full sm:flex-1 sm:max-w-lg sm:mx-8">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-300 dark:text-slate-500 w-4 h-4" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter your accounts..."
-              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded text-xs outline-none focus:border-slate-400 dark:focus:border-slate-500 transition-colors"
-            />
-          </div>
-        </div>
-        <div className="hidden sm:flex items-center space-x-2">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer"
-            title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            aria-label={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          >
-            {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
-          <button onClick={handleSignOut} className="p-2 text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors cursor-pointer">
-            <LogOut className="w-4 h-4" />
-          </button>
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-10 bg-[#F7F8FC] dark:bg-slate-950">
-        <div className="max-w-6xl mx-auto space-y-6 sm:space-y-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-6 gap-4">
-              <div>
-                <h1 className="text-[20px] font-medium text-slate-900 dark:text-white capitalize">Select Workspace</h1>
-              </div>
-              {companies.length > 0 && (
+      {/* Main Workspace Selector Canvas */}
+      <main className="flex-1 overflow-y-auto bg-[#F7F8FC] dark:bg-slate-950">
+        <div className="max-w-5xl mx-auto px-5 sm:px-8 py-8 sm:py-10 space-y-6">
+          {/* Toolbar Row */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-[20px] font-normal text-slate-900 dark:text-white leading-tight">
+                Select Workspace
+              </h1>
+              {!loading && companies.length > 0 && (
+                <p className="text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                  {companies.length}{' '}
+                  {companies.length === 1 ? 'workspace' : 'workspaces'}
+                </p>
+              )}
+            </div>
+
+            {companies.length > 0 && (
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <div className="relative sm:w-64">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 w-4 h-4 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search workspaces..."
+                    className="w-full pl-9 pr-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-slate-400 dark:focus:border-slate-600"
+                  />
+                </div>
+
                 <button
+                  type="button"
                   onClick={isWorkspaceLimitReached ? undefined : handleOpenCreate}
                   disabled={isWorkspaceLimitReached}
-                  className={`px-8 py-3 rounded-md font-medium text-sm transition-none flex items-center justify-center capitalize w-full sm:w-auto ${
+                  className={`px-4 py-2 rounded font-medium flex items-center justify-center gap-1.5 whitespace-nowrap ${
                     isWorkspaceLimitReached
                       ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed'
                       : 'bg-primary text-white hover:bg-primary-dark cursor-pointer'
                   }`}
-                  title={isWorkspaceLimitReached ? 'Evaluation Edition users are limited to 1 workspace' : 'New Workspace'}
+                  title={
+                    isWorkspaceLimitReached
+                      ? 'Current plan allows 1 workspace'
+                      : 'New Workspace'
+                  }
                 >
-                  <Plus className="w-4 h-4 mr-2" /> New Workspace {isWorkspaceLimitReached ? '(Limit 1)' : ''}
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    New Workspace{isWorkspaceLimitReached ? ' (Limit 1)' : ''}
+                  </span>
                 </button>
-              )}
-            </div>
-
-            {loading ? (
-              <div className="py-40 flex flex-col items-center justify-center">
-                <Loader2 className="w-10 h-10 animate-spin text-primary mb-4" />
-              </div>
-            ) : filteredCompanies.length === 0 ? (
-                <EmptyState 
-                  title="No Workspace Found" 
-                  message="It seems you haven't registered any business workspace yet. Start by creating one!" 
-                  actionLabel="Register Workspace" 
-                  onAction={handleOpenCreate} 
-                />
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {filteredCompanies.map((company) => (
-                  <div key={company.id} onClick={() => selectCompany(company)}
-                    className="group p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer transition-none relative">
-                    <div className="flex items-start justify-between mb-4">
-                      <div className="w-12 h-12 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center justify-center group-hover:bg-primary group-hover:border-primary transition-colors">
-                        <Building2 className="w-6 h-6 text-slate-400 group-hover:text-white" />
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        <button onClick={(e) => handleOpenEdit(e, company)} className="p-2 text-slate-300 dark:text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-slate-700 rounded transition-colors">
-                          <Edit className="w-4 h-4" />
-                        </button>
-                        <button onClick={(e) => handleOpenDelete(e, company)} className="p-2 text-slate-300 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-white dark:hover:bg-slate-700 rounded transition-colors">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                        <ArrowRight className="w-4 h-4 text-slate-300 dark:text-slate-500 group-hover:text-slate-900 dark:group-hover:text-white group-hover:translate-x-1 transition-all" />
-                      </div>
-                    </div>
-                    <h3 className="font-medium text-lg text-slate-900 dark:text-white capitalize truncate">{company.name}</h3>
-                    <p className="text-[11px] font-mono text-slate-400 dark:text-slate-400 mb-4">{company.gstin || 'Unregistered'}</p>
-                    <div className="flex items-center text-[10px] font-medium text-slate-400 dark:text-slate-400 capitalize tracking-tighter">
-                      <span className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded mr-2">Account Ok</span>
-                      <span>Enter Desk</span>
-                    </div>
-                  </div>
-                ))}
               </div>
             )}
+          </div>
+
+          {pageError && (
+            <div className="p-3 rounded border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{pageError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPageError(null)}
+                className="p-1 text-red-500 hover:text-red-700 dark:hover:text-red-200 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Workspace List / States */}
+          {loading ? (
+            <div className="py-32 flex flex-col items-center justify-center">
+              <Loader2 className="w-8 h-8 animate-spin text-primary" />
+            </div>
+          ) : companies.length === 0 ? (
+            <EmptyState
+              title="No Workspace Found"
+              message="It seems you haven't registered any business workspace yet. Start by creating one."
+              actionLabel="Register Workspace"
+              onAction={handleOpenCreate}
+            />
+          ) : filteredCompanies.length === 0 ? (
+            <div className="py-20 text-center space-y-3 border border-slate-200/80 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900">
+              <p className="text-slate-600 dark:text-slate-300">
+                No workspaces match "{searchQuery}".
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="px-3.5 py-1.5 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded cursor-pointer"
+              >
+                Clear search
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredCompanies.map((company) => (
+                <div
+                  key={company.id}
+                  onClick={() => selectCompany(company)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      selectCompany(company);
+                    }
+                  }}
+                  className="group p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg hover:border-slate-400 dark:hover:border-slate-600 cursor-pointer flex flex-col justify-between gap-2.5 focus:outline-none focus:border-primary"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="text-[15px] font-medium text-slate-900 dark:text-slate-100 truncate leading-snug">
+                      {company.name}
+                    </h2>
+                    <div className="flex items-center gap-0.5 shrink-0 -mt-1 -mr-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => handleOpenEdit(e, company)}
+                        className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                        title="Edit Workspace"
+                        aria-label={`Edit ${company.name}`}
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleOpenDelete(e, company)}
+                        className="p-1.5 text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
+                        title="Delete Workspace"
+                        aria-label={`Delete ${company.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {company.gstin || 'Unregistered'}
+                    </p>
+                    {company.address && (
+                      <p className="text-slate-500 dark:text-slate-400 truncate">
+                        {company.address}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      </div>
-      
-      <ConfirmDialog 
-        isOpen={deleteDialog.isOpen} 
-        onClose={() => setDeleteDialog({ isOpen: false, company: null })} 
-        onConfirm={confirmDelete} 
-        title="Delete Workspace" 
-        message={`Are you sure you want to delete "${deleteDialog.company?.name}" forever? This action cannot be undone.`} 
+      </main>
+
+      <ConfirmDialog
+        isOpen={deleteDialog.isOpen}
+        onClose={() => setDeleteDialog({ isOpen: false, company: null })}
+        onConfirm={confirmDelete}
+        title="Delete Workspace"
+        message={`Are you sure you want to delete "${deleteDialog.company?.name}" forever? This action cannot be undone.`}
       />
 
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title={editingCompany ? "Edit Business Workspace" : "Register Business Workspace"} maxWidth="max-w-2xl">
-        <form onSubmit={handleCreateOrUpdate} className="p-4 sm:p-8 space-y-6 bg-white dark:bg-slate-900">
-          <div className="space-y-6 border border-slate-200 dark:border-slate-800 rounded-md p-4 sm:p-8 bg-white dark:bg-slate-900">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium capitalize text-slate-500 dark:text-slate-400">Legal Business Name</label>
-              <input required type="text" value={formData.name} onChange={(e) =>
-                setFormData({ ...formData, name: e.target.value })} className="w-full px-4 py-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded outline-none text-base font-medium capitalize focus:border-slate-400 dark:focus:border-slate-500" placeholder="e.g. Acme Solutions" />
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => {
+          setIsModalOpen(false);
+          setFormError(null);
+        }}
+        title={editingCompany ? 'Edit Business Workspace' : 'Register Business Workspace'}
+        maxWidth="max-w-xl"
+      >
+        <form
+          onSubmit={handleCreateOrUpdate}
+          className="p-5 sm:p-6 space-y-5 bg-white dark:bg-slate-900"
+        >
+          {formError && (
+            <div className="p-3 rounded border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{formError}</span>
             </div>
+          )}
+
+          <div className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium capitalize text-slate-500 dark:text-slate-400">Gstin Identification</label>
-              <input type="text" value={formData.gstin} onChange={(e) =>
-                setFormData({ ...formData, gstin: e.target.value.toUpperCase() })} className="w-full px-4 py-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded outline-none font-mono text-sm uppercase focus:border-slate-400 dark:focus:border-slate-500" placeholder="27AAAAA0000A1Z5" />
+              <label className="text-slate-600 dark:text-slate-300 block">
+                Legal Business Name
+              </label>
+              <input
+                required
+                type="text"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-slate-400 dark:focus:border-slate-500"
+                placeholder="e.g. Acme Solutions"
+              />
             </div>
+
             <div className="space-y-1.5">
-              <label className="text-sm font-medium capitalize text-slate-500 dark:text-slate-400">Registered Office Address</label>
-              <textarea value={formData.address} onChange={(e) =>
-                setFormData({ ...formData, address: e.target.value })} rows={3} className="w-full px-4 py-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded outline-none text-sm focus:border-slate-400 dark:focus:border-slate-500 resize-none" placeholder="Enter complete office address..." />
+              <label className="text-slate-600 dark:text-slate-300 block">
+                GSTIN Identification
+              </label>
+              <input
+                type="text"
+                value={formData.gstin}
+                onChange={(e) =>
+                  setFormData({ ...formData, gstin: e.target.value.toUpperCase() })
+                }
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none font-mono uppercase focus:border-slate-400 dark:focus:border-slate-500"
+                placeholder="27AAAAA0000A1Z5 (optional)"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-slate-600 dark:text-slate-300 block">
+                Registered Office Address
+              </label>
+              <textarea
+                value={formData.address}
+                onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                rows={3}
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-slate-400 dark:focus:border-slate-500 resize-none"
+                placeholder="Enter complete office address..."
+              />
             </div>
           </div>
-          <div className="flex items-center justify-end pt-4">
-            <button type="submit" disabled={creating} className="bg-primary text-white px-10 py-3 rounded-md font-medium text-sm hover:bg-primary-dark shadow-sm disabled:opacity-50 flex items-center justify-center capitalize w-full sm:w-auto">
-              {creating ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : editingCompany ? <Save className="w-4 h-4 mr-2" /> : <Plus className="w-4 h-4 mr-2" />}
-              {creating ? 'Processing...' : editingCompany ? 'Save Changes' : 'Save Workspace'}
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                setIsModalOpen(false);
+                setFormError(null);
+              }}
+              className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 rounded cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={creating}
+              className="bg-primary text-white px-5 py-2 rounded font-medium hover:bg-primary-dark disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {creating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : editingCompany ? (
+                <Save className="w-4 h-4" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
+              <span>
+                {creating
+                  ? 'Saving...'
+                  : editingCompany
+                  ? 'Save Changes'
+                  : 'Save Workspace'}
+              </span>
             </button>
           </div>
         </form>
       </Modal>
+
+      <MyAccountModal
+        isOpen={isAccountModalOpen}
+        onClose={() => setIsAccountModalOpen(false)}
+        accountEmail={displayEmail}
+        workspaces={companies}
+        onSelectWorkspace={selectCompany}
+      />
     </div>
   );
 };

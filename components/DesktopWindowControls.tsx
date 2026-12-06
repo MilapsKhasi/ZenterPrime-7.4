@@ -88,13 +88,20 @@ export const DesktopWindowControls: React.FC = () => {
   );
 };
 
-export const DesktopStandaloneTitleBar: React.FC = () => {
+export const DesktopStandaloneTitleBar: React.FC<{ variant?: 'default' | 'workspace' }> = ({
+  variant = 'default',
+}) => {
   if (!isElectron()) return null;
+
+  const bgClass =
+    variant === 'workspace'
+      ? 'bg-[#F7F8FC] dark:bg-slate-950'
+      : 'bg-gradient-to-b from-[#f2f1fe] via-[#f5f5fe] to-[#f7f8fe] dark:from-[#161533] dark:via-[#121329] dark:to-slate-950';
 
   return (
     <div
       onDoubleClick={maximizeDesktopWindow}
-      className="w-full bg-gradient-to-b from-[#f2f1fe] via-[#f5f5fe] to-[#f7f8fe] dark:from-[#161533] dark:via-[#121329] dark:to-slate-950 px-4 py-2.5 flex items-center justify-between shrink-0 select-none electron-drag z-[100]"
+      className={`w-full ${bgClass} px-4 py-2.5 flex items-center justify-between shrink-0 select-none electron-drag z-[100]`}
     >
       <HeaderBrandMark />
       <DesktopWindowControls />

@@ -29,7 +29,8 @@ import {
   GodownEntriesMap,
   GodownImportedEntry,
   loadGodownEntriesMap,
-  saveGodownEntriesForGodown
+  saveGodownEntriesForGodown,
+  saveGodownRecord
 } from '../utils/godownStorage';
 
 export const Godowns = () => {
@@ -65,15 +66,6 @@ export const Godowns = () => {
     isOpen: false,
     godown: null
   });
-
-  const getLocalGodowns = (cid: string): any[] => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(`stock_godowns_${cid}`) || '[]');
-      return Array.isArray(parsed) ? parsed.filter((g: any) => !g?.is_deleted) : [];
-    } catch {
-      return [];
-    }
-  };
 
   const loadCatalogData = useCallback(async (cid: string, options?: { silent?: boolean }) => {
     if (!cid) {
@@ -117,29 +109,36 @@ export const Godowns = () => {
         return;
       }
 
-      let resolvedGodowns: any[] = [];
       try {
-        const { data, error } = await supabase
-          .from('stock_godowns')
-          .select('*')
-          .eq('company_id', cid)
-          .eq('is_deleted', false)
-          .order('name');
+        const [{ data, error }] = await Promise.all([
+          supabase
+            .from('godowns')
+            .select('*')
+            .eq('company_id', cid)
+            .not('is_deleted', 'is', true)
+            .order('name', { ascending: true }),
+          loadCatalogData(cid, { silent: options?.silent })
+        ]);
 
-        if (error) {
-          resolvedGodowns = getLocalGodowns(cid);
-        } else {
-          resolvedGodowns = data || [];
+        if (error) throw error;
+
+        const normalizedGodowns = (data || []).map((g: any) => ({
+          ...g,
+          location: g.location ?? g.address ?? '',
+          contact_person: g.contact_person ?? ''
+        }));
+
+        setGodowns(normalizedGodowns);
+        setGodownEntriesMap(loadGodownEntriesMap(cid, normalizedGodowns));
+      } catch (err: any) {
+        console.error('Error loading godowns:', err);
+        setPageError(err?.message || 'Failed to load godowns from Supabase.');
+        if (!options?.silent) {
+          setGodowns([]);
         }
-      } catch {
-        resolvedGodowns = getLocalGodowns(cid);
+      } finally {
+        if (!options?.silent) setLoading(false);
       }
-
-      setGodowns(resolvedGodowns);
-      setGodownEntriesMap(loadGodownEntriesMap(cid, resolvedGodowns));
-      await loadCatalogData(cid, { silent: options?.silent });
-
-      if (!options?.silent) setLoading(false);
     },
     [activeCompany?.id, loadCatalogData]
   );
@@ -209,7 +208,7 @@ export const Godowns = () => {
     if (isReadOnly) return;
     setEditingGodown(g);
     setGodownName(g.name || '');
-    setLocationName(g.location || '');
+    setLocationName(g.location || g.address || '');
     setContactPerson(g.contact_person || '');
     setFormError(null);
     setIsModalOpen(true);
@@ -252,6 +251,7 @@ export const Godowns = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     setFormError(null);
 
     if (isReadOnly) {
@@ -281,87 +281,57 @@ export const Godowns = () => {
       return;
     }
 
-    const payload = {
-      name: trimmedName,
-      location: locationName.trim(),
-      contact_person: contactPerson.trim(),
-      company_id: cid,
-      is_deleted: false,
-      updated_at: new Date().toISOString()
-    };
-
     setSaving(true);
     try {
-      if (editingGodown?.id) {
-        const { error } = await supabase.from('stock_godowns').update(payload).eq('id', editingGodown.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('stock_godowns').insert([payload]);
-        if (error) throw error;
-      }
-    } catch {
-      const localAll = (() => {
-        try {
-          const parsed = JSON.parse(localStorage.getItem(`stock_godowns_${cid}`) || '[]');
-          return Array.isArray(parsed) ? parsed : [];
-        } catch {
-          return [];
-        }
-      })();
+      const { error } = await saveGodownRecord({
+        companyId: cid,
+        editingId: editingGodown?.id || null,
+        name: trimmedName,
+        location: locationName,
+        contactPerson
+      });
 
-      if (editingGodown?.id) {
-        const updated = localAll.map((g: any) =>
-          g.id === editingGodown.id ? { ...g, ...payload } : g
-        );
-        localStorage.setItem(`stock_godowns_${cid}`, JSON.stringify(updated));
+      if (error) throw error;
+
+      if (isSaveAndNew) {
+        resetForm();
       } else {
-        localAll.push({ id: `gd_${Date.now()}`, ...payload });
-        localStorage.setItem(`stock_godowns_${cid}`, JSON.stringify(localAll));
+        setIsModalOpen(false);
+        resetForm();
       }
+
+      await loadData({ silent: true });
+      window.dispatchEvent(new Event('appSettingsChanged'));
+    } catch (err: any) {
+      console.error('Error saving godown to Supabase:', err);
+      setFormError(err?.message || 'Failed to save godown to Supabase.');
     } finally {
       setSaving(false);
     }
-
-    if (isSaveAndNew) {
-      resetForm();
-    } else {
-      setIsModalOpen(false);
-      setFormError(null);
-    }
-
-    await loadData({ silent: true });
-    window.dispatchEvent(new Event('appSettingsChanged'));
   };
 
   const confirmDelete = async () => {
     if (isReadOnly || !deleteDialog.godown) return;
     const item = deleteDialog.godown;
     const cid = activeCompany?.id || getActiveCompanyId();
+    if (!cid) return;
+    setDeleteDialog({ isOpen: false, godown: null });
     setPageError(null);
 
     try {
       const { error } = await supabase
-        .from('stock_godowns')
+        .from('godowns')
         .update({ is_deleted: true })
-        .eq('id', item.id);
+        .eq('id', item.id)
+        .eq('company_id', cid);
       if (error) throw error;
-    } catch {
-      if (cid) {
-        try {
-          const local = JSON.parse(localStorage.getItem(`stock_godowns_${cid}`) || '[]');
-          const updated = Array.isArray(local)
-            ? local.map((g: any) => (g.id === item.id ? { ...g, is_deleted: true } : g))
-            : [];
-          localStorage.setItem(`stock_godowns_${cid}`, JSON.stringify(updated));
-        } catch {
-          setPageError('Unable to delete godown right now. Please try again.');
-        }
-      }
-    }
 
-    setDeleteDialog({ isOpen: false, godown: null });
-    await loadData({ silent: true });
-    window.dispatchEvent(new Event('appSettingsChanged'));
+      await loadData({ silent: true });
+      window.dispatchEvent(new Event('appSettingsChanged'));
+    } catch (err: any) {
+      console.error('Error deleting godown:', err);
+      setPageError(err?.message || 'Failed to delete godown.');
+    }
   };
 
   // Persist newly imported entries into the active importingGodown

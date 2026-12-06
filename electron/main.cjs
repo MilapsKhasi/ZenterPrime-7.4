@@ -84,7 +84,7 @@ function createWindow() {
     minHeight: 680,
     title: 'ZenterPrime - Business Accounting & ERP',
     icon: windowIconPath,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#F7F8FC',
     frame: false,
     autoHideMenuBar: true,
     resizable: true,

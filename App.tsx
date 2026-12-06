@@ -348,10 +348,19 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
     !['/login', '/setup', '/companies'].includes(location.pathname);
 
   const showStandaloneDesktopBar = desktopMode && !isLayoutActive;
+  const isWorkspaceSelectorRoute = location.pathname === '/companies';
 
   return (
-    <div className={showStandaloneDesktopBar ? 'flex flex-col h-screen overflow-hidden' : undefined}>
-      {showStandaloneDesktopBar && <DesktopStandaloneTitleBar />}
+    <div
+      className={
+        showStandaloneDesktopBar
+          ? `flex flex-col h-screen overflow-hidden ${isWorkspaceSelectorRoute ? 'bg-[#F7F8FC] dark:bg-slate-950' : ''}`
+          : undefined
+      }
+    >
+      {showStandaloneDesktopBar && (
+        <DesktopStandaloneTitleBar variant={isWorkspaceSelectorRoute ? 'workspace' : 'default'} />
+      )}
       <div className={showStandaloneDesktopBar ? 'flex-1 min-h-0 overflow-y-auto' : undefined}>
       <Routes>
         <Route path="/login" element={<Auth />} />
