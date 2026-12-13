@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { promisify } from 'util';
+import bcrypt from 'bcryptjs';
 import { 
   getStore, 
   saveSecurityStore, 
@@ -128,6 +129,9 @@ export function verifyStoredPin(pin: string, storedRecord: string | null | undef
   if (!storedRecord || typeof storedRecord !== 'string') return false;
   try {
     const clean = storedRecord.trim();
+    if (/^\$2[aby]\$\d{2}\$/.test(clean)) {
+      return bcrypt.compareSync(pin.trim(), clean);
+    }
     const parts = clean.split(':');
     let salt = '';
     let hash = '';
@@ -154,6 +158,9 @@ export async function verifyStoredPinAsync(pin: string, storedRecord: string | n
   if (!storedRecord || typeof storedRecord !== 'string') return false;
   try {
     const clean = storedRecord.trim();
+    if (/^\$2[aby]\$\d{2}\$/.test(clean)) {
+      return await bcrypt.compare(pin.trim(), clean);
+    }
     const parts = clean.split(':');
     let salt = '';
     let hash = '';

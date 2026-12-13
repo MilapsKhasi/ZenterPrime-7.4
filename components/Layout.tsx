@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { LayoutDashboard, Users, UserSquare2, BadgeIndianRupee, Package, BarChart3, Settings as SettingsIcon, ShoppingCart, ReceiptText, Percent, BookOpen, ChevronDown, Building2, Menu, LogOut, Edit, Trash2, Save, Plus, ShieldCheck, AlertTriangle, MonitorPlay, Wallet, Contact, FileText, ArrowDownCircle, ArrowUpCircle, ArrowDown, ArrowUp, FolderPlus, Building, Crown, Lock, Search, FileSpreadsheet, Truck, Sun, Moon, Download, Clock } from 'lucide-react';
 import { supabase, getAuthUser } from '../lib/supabase';
@@ -26,6 +26,7 @@ const Layout = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [workspaces, setWorkspaces] = useState<any[]>([]);
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
+  const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const [isCreateNewModalOpen, setIsCreateNewModalOpen] = useState(false);
   const [quickCreateType, setQuickCreateType] = useState<string | null>(null);
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
@@ -218,7 +219,20 @@ const Layout = () => {
   // Close mobile menu on route change
   useEffect(() => {
     setIsMobileMenuOpen(false);
+    setShowWorkspaceMenu(false);
   }, [location.pathname]);
+
+  // Close company selector dropdown on outside click
+  useEffect(() => {
+    if (!showWorkspaceMenu) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (workspaceMenuRef.current && !workspaceMenuRef.current.contains(event.target as Node)) {
+        setShowWorkspaceMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showWorkspaceMenu]);
 
   // Edit/Create Workspace States
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -439,92 +453,112 @@ const Layout = () => {
           <DesktopWindowControls />
         </div>
 
-        {/* Row 2: Company Selector + Global Search Bar + Primary Header Actions */}
-        <div className="flex items-center justify-between gap-3 px-4 pt-2 pb-3.5 electron-no-drag">
-          <div className="flex items-center gap-3 flex-1 min-w-0">
-            {/* Company / Workspace Selector directly below branding, aligned so Search starts at sidebar edge (256px) */}
-            <div className="relative w-[160px] sm:w-[196px] lg:w-[228px] shrink-0">
+        {/* Row 2: Company Selector + Global Search Icon + Horizontally Scrollable Action Icons */}
+        <div className="flex items-center justify-between gap-3 px-4 pt-2 pb-3.5 electron-no-drag overflow-visible">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+            {/* Company / Workspace Selector displaying current selected company name */}
+            <div ref={workspaceMenuRef} className="relative min-w-0 max-w-[260px] sm:max-w-[340px] md:max-w-[420px]">
               <button
                 type="button"
-                onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
-                className="w-full h-[34px] px-3 bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center justify-between transition-colors border-none cursor-pointer"
-                title={activeCompany?.name || 'Select Workspace'}
+                onClick={async () => {
+                  const nextOpen = !showWorkspaceMenu;
+                  setShowWorkspaceMenu(nextOpen);
+                  if (nextOpen) {
+                    await loadWorkspaces();
+                  }
+                }}
+                aria-expanded={showWorkspaceMenu}
+                aria-haspopup="menu"
+                className="h-[34px] max-w-full px-3 bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center gap-2 transition-colors border-none cursor-pointer"
+                title={activeCompany?.name ? `Company: ${activeCompany.name}` : 'Select Company'}
+                aria-label="Company Selector"
               >
-                <div className="flex items-center min-w-0">
-                  <Building2 className="w-4 h-4 text-[#4338ca] dark:text-indigo-300 shrink-0 stroke-[1.75]" />
-                  <span className="ml-2 font-normal text-[#111827] dark:text-slate-100 capitalize text-[13.5px] truncate">
-                    {activeCompany?.name || 'Select Workspace'}
-                  </span>
-                </div>
-                <ChevronDown className="ml-2 w-3.5 h-3.5 text-[#111827]/70 dark:text-slate-300 shrink-0" />
+                <Building2 className="w-4 h-4 text-[#4338ca] dark:text-indigo-300 stroke-[1.75] shrink-0" />
+                <span className="text-[13px] font-medium truncate">
+                  {activeCompany?.name || 'Select Company'}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0 transition-transform duration-150 ${
+                    showWorkspaceMenu ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
               {showWorkspaceMenu && (
-                <div className="absolute top-full left-0 mt-1.5 w-full min-w-[240px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[4px] shadow-lg overflow-hidden z-[60]">
-                  <div className="max-h-60 overflow-y-auto custom-scrollbar py-1">
-                    {workspaces.map((ws) => (
-                      <div
-                        key={ws.id}
-                        className={`w-full flex items-center justify-between px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer group ${activeCompany?.id === ws.id ? 'bg-primary/10 dark:bg-primary/5' : ''}`}
-                        onClick={() => handleSwitchWorkspace(ws)}
-                      >
-                        <div className="flex items-center min-w-0 flex-1">
-                          <Building2 className={`w-3.5 h-3.5 mr-2 shrink-0 ${activeCompany?.id === ws.id ? 'text-slate-900 dark:text-primary' : 'text-slate-400'}`} />
-                          <span className={`truncate capitalize text-xs ${activeCompany?.id === ws.id ? 'font-medium text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'}`}>{ws.name}</span>
-                        </div>
-                        <div className="flex items-center space-x-1 ml-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button type="button" onClick={(e) => openEditWs(e, ws)} className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-slate-700 rounded"><Edit className="w-3 h-3" /></button>
-                          <button type="button" onClick={(e) => openDeleteWs(e, ws)} className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-white dark:hover:bg-slate-700 rounded"><Trash2 className="w-3 h-3" /></button>
-                        </div>
+                <div
+                  role="menu"
+                  className="absolute top-full left-0 mt-1.5 min-w-full w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[6px] shadow-xl overflow-hidden z-[9999]"
+                >
+                  <div className="max-h-64 overflow-y-auto custom-scrollbar py-1">
+                    {workspaces.length === 0 ? (
+                      <div className="px-3 py-3 text-center text-xs text-slate-400">
+                        No companies found.
                       </div>
-                    ))}
+                    ) : (
+                      workspaces.map((ws) => (
+                        <div
+                          key={ws.id}
+                          role="menuitem"
+                          className={`w-full flex items-center justify-between px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer group ${activeCompany?.id === ws.id ? 'bg-[#f2f1fe] dark:bg-indigo-950/50' : ''}`}
+                          onClick={() => handleSwitchWorkspace(ws)}
+                        >
+                          <div className="flex items-center min-w-0 flex-1">
+                            <Building2 className={`w-3.5 h-3.5 mr-2 shrink-0 ${activeCompany?.id === ws.id ? 'text-[#4338ca] dark:text-indigo-300' : 'text-slate-400'}`} />
+                            <span className={`truncate text-xs ${activeCompany?.id === ws.id ? 'font-semibold text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}>{ws.name}</span>
+                          </div>
+                          <div className="flex items-center space-x-1 ml-2 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                            <button type="button" onClick={(e) => openEditWs(e, ws)} className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-slate-700 rounded cursor-pointer" title="Edit Company"><Edit className="w-3 h-3" /></button>
+                            <button type="button" onClick={(e) => openDeleteWs(e, ws)} className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-white dark:hover:bg-slate-700 rounded cursor-pointer" title="Delete Company"><Trash2 className="w-3 h-3" /></button>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
-                  <div className="border-t border-slate-100 dark:border-slate-800 py-1 bg-slate-50/50 dark:bg-slate-900/50">
+                  <div className="border-t border-slate-100 dark:border-slate-800 py-1 bg-slate-50/60 dark:bg-slate-900/60">
                     <button
                       type="button"
                       onClick={isWorkspaceLimitReached ? undefined : handleOpenCreateWs}
                       disabled={isWorkspaceLimitReached}
                       className={`w-full flex items-center px-3 py-2 text-left text-xs font-medium border-b border-slate-100 dark:border-slate-800 transition-colors ${
                         isWorkspaceLimitReached
-                          ? 'text-slate-400 dark:text-slate-600 cursor-not-allowed bg-slate-50/50 dark:bg-slate-900/50'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          ? 'text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
                       }`}
-                      title={isWorkspaceLimitReached ? 'Evaluation Edition accounts are limited to 1 workspace' : 'Create New Workspace'}
+                      title={isWorkspaceLimitReached ? 'Evaluation Edition accounts are limited to 1 company' : 'Create New Company'}
                     >
-                      <Plus className="w-3.5 h-3.5 mr-2" />
-                      <span className="capitalize">Create New Workspace {isWorkspaceLimitReached ? '(Limit 1)' : ''}</span>
+                      <Plus className="w-3.5 h-3.5 mr-2 shrink-0" />
+                      <span>Create New Company {isWorkspaceLimitReached ? '(Limit 1)' : ''}</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleSignOut}
-                      className="w-full flex items-center px-3 py-2.5 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 transition-colors"
+                      className="w-full flex items-center px-3 py-2.5 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 transition-colors cursor-pointer"
                     >
-                      <LogOut className="w-3.5 h-3.5 mr-2" />
-                      <span className="capitalize">Sign Out</span>
+                      <LogOut className="w-3.5 h-3.5 mr-2 shrink-0" />
+                      <span>Sign Out</span>
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Global Search Bar starting directly where main content beside sidebar begins */}
-            <div className="flex items-center flex-1 max-w-[362px] min-w-0">
+            {/* Global Search Icon Button */}
+            <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setIsGlobalSearchOpen(true)}
-                className="w-full h-[34px] px-3 bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center gap-2.5 transition-colors border-none cursor-pointer"
+                className="w-[34px] h-[34px] bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center justify-center transition-colors border-none cursor-pointer"
                 title="Global Search (Ctrl + K)"
+                aria-label="Global Search"
               >
-                <Search className="w-4 h-4 text-[#111827] dark:text-slate-200 shrink-0 stroke-[1.75]" />
-                <span className="font-normal text-[#111827] dark:text-slate-200 text-[13.5px] truncate">
-                  Search invoices, parties...
-                </span>
+                <Search className="w-4 h-4 text-[#111827] dark:text-slate-200 stroke-[1.75]" />
               </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {/* 14-Day Trial Status Badge (Left side of Import Data) */}
+          {/* Horizontally Scrollable Action Icons (Scrollbar appears only if screen is not wide enough to fit all icons) */}
+          <div className="flex items-center gap-2.5 shrink-0 overflow-x-auto max-w-[50vw] sm:max-w-none no-scrollbar hover:no-scrollbar focus:no-scrollbar custom-header-scroll">
+            {/* 14-Day Trial Status Icon / Badge */}
             {!devMode &&
               isLicenseResolved &&
               (lifecycleState === 'trial' ||
@@ -538,7 +572,7 @@ const Layout = () => {
                     setSettingsInitialTab('license');
                     setIsSettingsModalOpen(true);
                   }}
-                  className={`h-[34px] px-3 rounded-[4px] font-medium text-[13px] flex items-center gap-2 whitespace-nowrap tabular-nums transition-colors border-none cursor-pointer ${
+                  className={`h-[34px] px-2.5 rounded-[4px] font-medium text-[13px] flex items-center gap-1.5 whitespace-nowrap tabular-nums transition-colors border-none cursor-pointer shrink-0 ${
                     lifecycleState === 'trial' && !isExpired
                       ? 'bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100'
                       : 'bg-rose-100 hover:bg-rose-200/80 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300'
@@ -548,33 +582,20 @@ const Layout = () => {
                       ? `14-Day Free Trial (${plan === 'professional' ? 'Professional' : 'Standard'}) · ${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'} remaining. Click to view license details.`
                       : '14-Day Free Trial Expired. Click to open License Settings.'
                   }
+                  aria-label="Trial Status"
                 >
-                  {lifecycleState === 'trial' && !isExpired ? (
-                    <>
-                      <Clock
-                        className={`w-4 h-4 shrink-0 stroke-[1.75] ${
-                          daysRemaining <= 5
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-[#4338ca] dark:text-indigo-300'
-                        }`}
-                      />
-                      <span className="hidden md:inline">
-                        14-Day Trial · {daysRemaining}d left
-                      </span>
-                      <span className="md:hidden">
-                        {daysRemaining}d Trial
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <AlertTriangle className="w-4 h-4 shrink-0 stroke-[1.75]" />
-                      <span className="hidden sm:inline">Trial Expired</span>
-                    </>
-                  )}
+                  <Clock
+                    className={`w-4 h-4 shrink-0 stroke-[1.75] ${
+                      daysRemaining <= 5
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-[#4338ca] dark:text-indigo-300'
+                    }`}
+                  />
+                  <span className="text-xs">{daysRemaining}d</span>
                 </button>
               )}
 
-            {/* Import Data Button */}
+            {/* Import Data Icon Button */}
             <button
               type="button"
               disabled={isReadOnly}
@@ -583,29 +604,29 @@ const Layout = () => {
                   verifyAction('Import Excel Data', () => setIsImportExcelOpen(true));
                 }
               }}
-              className={`h-[34px] px-3.5 rounded-[4px] font-medium text-[13.5px] flex items-center gap-2 whitespace-nowrap transition-colors ${
+              className={`h-[34px] w-[34px] rounded-[4px] font-medium flex items-center justify-center transition-colors shrink-0 ${
                 isReadOnly
                   ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 border-none cursor-not-allowed'
                   : 'bg-[#0097b2] hover:bg-[#008299] border-none text-white cursor-pointer'
               }`}
               title={isReadOnly ? 'Evaluation Expired - Read Only Mode' : 'Import Excel / CSV Data'}
+              aria-label="Import Data"
             >
-              <span className="hidden sm:inline">Import Data</span>
               {isReadOnly ? (
-                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <Lock className="w-4 h-4 shrink-0" />
               ) : (
                 <ArrowDown className="w-4 h-4 text-white shrink-0 stroke-[1.75]" />
               )}
             </button>
 
-            {/* Export Data Button */}
+            {/* Export Data Icon Button */}
             <button
               type="button"
               onClick={() => setIsExportDataOpen(true)}
-              className="h-[34px] px-3.5 rounded-[4px] font-normal text-[13.5px] flex items-center gap-2 whitespace-nowrap transition-colors bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none cursor-pointer"
+              className="h-[34px] w-[34px] rounded-[4px] flex items-center justify-center transition-colors bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none cursor-pointer shrink-0"
               title="Export Workspace Data (Excel, CSV, JSON)"
+              aria-label="Export Data"
             >
-              <span className="hidden sm:inline">Export Data</span>
               <ArrowUp className="w-4 h-4 text-[#111827] dark:text-slate-100 shrink-0 stroke-[1.75]" />
             </button>
 

@@ -148,5 +148,5 @@ export interface AdditionalDutyTax {
   is_readonly?: boolean;
 }
 
-export const APP_VERSION = '7.4.1';
-export const APP_VERSION_LABEL = 'v7.4.1 (Early Access)';
+export const APP_VERSION = '7.4.3';
+export const APP_VERSION_LABEL = 'v7.4.3 (Early Access)';

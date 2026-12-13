@@ -703,3 +703,126 @@ table td.selector-col {
     font-size: 11pt !important;
   }
 }
+
+/* =========================================
+   SPLASH SCREEN CHOREOGRAPHY
+   Explicitly opts in over the global 0.001ms reset
+   ========================================= */
+@keyframes zpSplashLogoEnter {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes zpSplashBrandEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zpSplashProgressSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.zp-splash-overlay {
+  opacity: 1;
+  transition-property: opacity !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  will-change: opacity;
+}
+
+.zp-splash-overlay.zp-splash-mode-full {
+  transition-duration: 300ms !important;
+}
+
+.zp-splash-overlay.zp-splash-mode-quick {
+  transition-duration: 250ms !important;
+}
+
+.zp-splash-overlay.zp-splash-exiting {
+  opacity: 0;
+}
+
+/* First launch: 0.3s -> 1.0s logo, 0.8s -> 1.3s wordmark & tagline */
+.zp-splash-mode-full .zp-splash-logo {
+  opacity: 0;
+  animation-name: zpSplashLogoEnter !important;
+  animation-duration: 700ms !important;
+  animation-delay: 300ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-splash-mode-full .zp-splash-brand {
+  opacity: 0;
+  animation-name: zpSplashBrandEnter !important;
+  animation-duration: 500ms !important;
+  animation-delay: 800ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+/* Repeat launch: ~1.0s compact reveal */
+.zp-splash-mode-quick .zp-splash-logo {
+  opacity: 0;
+  animation-name: zpSplashLogoEnter !important;
+  animation-duration: 400ms !important;
+  animation-delay: 100ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-splash-mode-quick .zp-splash-brand {
+  opacity: 0;
+  animation-name: zpSplashBrandEnter !important;
+  animation-duration: 340ms !important;
+  animation-delay: 280ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+/* Conditional hairline progress line (only visible if real load > 1.0s) */
+.zp-splash-loader-track {
+  transition-property: opacity !important;
+  transition-duration: 240ms !important;
+  transition-timing-function: ease-out !important;
+}
+
+.zp-splash-loader-track.zp-splash-loader-visible {
+  opacity: 1;
+}
+
+.zp-splash-loader-bar {
+  animation-name: zpSplashProgressSlide !important;
+  animation-duration: 1100ms !important;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
+  animation-iteration-count: infinite !important;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zp-splash-logo,
+  .zp-splash-brand {
+    transform: none !important;
+  }
+}
+

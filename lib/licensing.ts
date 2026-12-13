@@ -227,6 +227,16 @@ export function isActivePaidLifecycleState(state: LicenseLifecycleState): boolea
   return state === 'active_monthly' || state === 'active_yearly' || state === 'active_lifetime';
 }
 
+export const DEVELOPER_ACCOUNT_EMAILS = new Set<string>([
+  'khasimilap@gmail.com',
+  'jagrutikhasi@gmail.com'
+]);
+
+export function isBuiltinDeveloperEmail(email?: string | null): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  return Boolean(clean && DEVELOPER_ACCOUNT_EMAILS.has(clean));
+}
+
 export function isDeveloperFlagEnabled(value: unknown): boolean {
   if (value === true || value === 1) return true;
   if (typeof value === 'string') {
@@ -895,8 +905,10 @@ async function fetchDirectSupabaseLicenseFallback(expectedUserId: string): Promi
     const licRow = rows.length > 0 ? [...rows].sort((a, b) => scoreRow(b) - scoreRow(a))[0] : null;
 
     const isDeveloper =
+      isBuiltinDeveloperEmail(user.email) ||
       isDeveloperFlagEnabled(profile?.is_developer) ||
       String(profile?.license_type || '').trim().toLowerCase() === 'developer' ||
+      String(profile?.role || '').trim().toLowerCase() === 'developer' ||
       isDeveloperFlagEnabled(licRow?.is_developer) ||
       isDeveloperFlagEnabled(licRow?.metadata?.is_developer);
 

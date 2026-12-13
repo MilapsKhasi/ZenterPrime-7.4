@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
 import Dashboard from './pages/Dashboard';
@@ -24,10 +24,12 @@ import { LicenseProvider, useLicense } from './context/LicenseContext';
 import { SecurityDemoProvider } from './context/SecurityDemoContext';
 import { DeviceVerificationProvider, useDeviceVerification } from './context/DeviceVerificationContext';
 import { DeviceVerificationGate } from './components/DeviceVerificationGate';
+import { LaunchLockGate } from './components/LaunchLockGate';
 import { LicenseBeaconGate } from './components/LicenseBeaconGate';
 import { TrialPlanGate } from './components/TrialPlanGate';
 import type { EntitlementKey } from './lib/licensing';
 import { DesktopStandaloneTitleBar } from './components/DesktopWindowControls';
+import { SplashScreen } from './components/SplashScreen';
 import { isElectron } from './utils/electronHelper';
 import { supabase, isNetworkError, isEffectivelyOffline, readPersistedSupabaseSession, refreshSessionOnReconnect } from './lib/supabase';
 import { Database, AlertCircle, Copy, Check } from 'lucide-react';
@@ -48,9 +50,11 @@ const AppContent = () => {
   const [authLoading, setAuthLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
+  const handleSplashComplete = useCallback(() => setSplashDone(true), []);
   
   const { activeCompany, loading: companyLoading } = useCompany();
-  const { isDeviceVerified } = useDeviceVerification();
+  const { isDeviceVerified, isCheckingDevice } = useDeviceVerification();
   const location = useLocation();
   const desktopMode = isElectron();
 
@@ -274,15 +278,12 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
   };
 
   const authenticated = !!session;
+  const isBootLoading =
+    authLoading || (authenticated && (isCheckingDevice || (isDeviceVerified && companyLoading)));
 
-  if (authLoading || (authenticated && isDeviceVerified && companyLoading)) return (
-    <div className="h-screen w-screen flex flex-col bg-white dark:bg-slate-950 overflow-hidden">
-      {desktopMode && <DesktopStandaloneTitleBar />}
-      <div className="flex-1 flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-      </div>
-    </div>
-  );
+  const splashOverlay = !splashDone ? (
+    <SplashScreen isAppReady={!isBootLoading} onComplete={handleSplashComplete} />
+  ) : null;
 
   const isOfflineMode = typeof window !== 'undefined' && (
     localStorage.getItem('use_offline_mode') === 'true' ||
@@ -290,7 +291,21 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
     isEffectivelyOffline()
   );
 
-  if ((dbError === "CONNECTION_ERROR" && !isOfflineMode) || (session && dbError === "SCHEMA_MISSING")) {
+  const renderMainContent = () => {
+    if (isBootLoading) {
+      return (
+        <div className="h-screen w-screen flex flex-col bg-[#FAFAFB] dark:bg-[#0B0F19] overflow-hidden">
+          {splashDone && desktopMode && <DesktopStandaloneTitleBar />}
+          {splashDone && (
+            <div className="flex-1 flex items-center justify-center">
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if ((dbError === "CONNECTION_ERROR" && !isOfflineMode) || (session && dbError === "SCHEMA_MISSING")) {
     const isConnectionError = dbError === "CONNECTION_ERROR";
     return (
       <div className="h-screen flex flex-col bg-slate-50 overflow-hidden">
@@ -339,18 +354,18 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
         </div>
       </div>
     );
-  }
+    }
 
-  const isLayoutActive =
-    authenticated &&
-    isDeviceVerified &&
-    Boolean(activeCompany) &&
-    !['/login', '/setup', '/companies'].includes(location.pathname);
+    const isLayoutActive =
+      authenticated &&
+      isDeviceVerified &&
+      Boolean(activeCompany) &&
+      !['/login', '/setup', '/companies'].includes(location.pathname);
 
-  const showStandaloneDesktopBar = desktopMode && !isLayoutActive;
-  const isWorkspaceSelectorRoute = location.pathname === '/companies';
+    const showStandaloneDesktopBar = desktopMode && !isLayoutActive;
+    const isWorkspaceSelectorRoute = location.pathname === '/companies';
 
-  return (
+    return (
     <div
       className={
         showStandaloneDesktopBar
@@ -369,13 +384,15 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
           path="/companies" 
           element={
             authenticated ? (
-              <DeviceVerificationGate>
-                <LicenseBeaconGate>
-                  <TrialPlanGate>
-                    <Companies />
-                  </TrialPlanGate>
-                </LicenseBeaconGate>
-              </DeviceVerificationGate>
+              <LaunchLockGate>
+                <DeviceVerificationGate>
+                  <LicenseBeaconGate>
+                    <TrialPlanGate>
+                      <Companies />
+                    </TrialPlanGate>
+                  </LicenseBeaconGate>
+                </DeviceVerificationGate>
+              </LaunchLockGate>
             ) : (
               <Navigate to="/login" replace />
             )
@@ -386,13 +403,15 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
           path="/" 
           element={
             authenticated ? (
-              <DeviceVerificationGate>
-                <LicenseBeaconGate>
-                  <TrialPlanGate>
-                    {activeCompany ? <Layout /> : <Navigate to="/companies" replace />}
-                  </TrialPlanGate>
-                </LicenseBeaconGate>
-              </DeviceVerificationGate>
+              <LaunchLockGate>
+                <DeviceVerificationGate>
+                  <LicenseBeaconGate>
+                    <TrialPlanGate>
+                      {activeCompany ? <Layout /> : <Navigate to="/companies" replace />}
+                    </TrialPlanGate>
+                  </LicenseBeaconGate>
+                </DeviceVerificationGate>
+              </LaunchLockGate>
             ) : (
               <Navigate to="/login" replace />
             )
@@ -421,6 +440,14 @@ CREATE POLICY "Manage own OTPs" ON public.login_verifications FOR ALL TO authent
       </Routes>
       </div>
     </div>
+    );
+  };
+
+  return (
+    <>
+      {renderMainContent()}
+      {splashOverlay}
+    </>
   );
 };
 

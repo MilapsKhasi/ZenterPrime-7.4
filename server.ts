@@ -1,5 +1,6 @@
 import express, { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -13,11 +14,39 @@ import {
   handleLicenseStatus,
   handleLicenseActivate,
   handleBeaconHeartbeat,
-  handleBeaconTransfer
+  handleBeaconTransfer,
+  handleLicenseKeyLookup,
+  handleLicenseVerifyPassword,
+  handleLicenseVerifyZPinLogin,
+  handleLaunchLockStatus
 } from './server/licenseApiHandlers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Load local .env file on server startup if present (never overwrites existing process.env)
+try {
+  const envPath = path.resolve(__dirname, '.env');
+  if (fs.existsSync(envPath)) {
+    const content = fs.readFileSync(envPath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const k = line.slice(0, eqIdx).trim();
+      let v = line.slice(eqIdx + 1).trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.slice(1, -1);
+      }
+      if (k && process.env[k] === undefined) {
+        process.env[k] = v;
+      }
+    }
+  }
+} catch {
+  // Ignore unreadable .env file safely
+}
 
 const app = express();
 const PORT = 3000;
@@ -60,12 +89,28 @@ app.all('/api/license/activate', (req: Request, res: Response) => {
   void handleLicenseActivate(req, res);
 });
 
+app.all('/api/license/lookup-key', (req: Request, res: Response) => {
+  void handleLicenseKeyLookup(req, res);
+});
+
+app.all('/api/license/verify-password', (req: Request, res: Response) => {
+  void handleLicenseVerifyPassword(req, res);
+});
+
+app.all('/api/license/verify-zpin-login', (req: Request, res: Response) => {
+  void handleLicenseVerifyZPinLogin(req, res);
+});
+
 app.all('/api/license/beacon/heartbeat', (req: Request, res: Response) => {
   void handleBeaconHeartbeat(req, res);
 });
 
 app.all('/api/license/beacon/transfer', (req: Request, res: Response) => {
   void handleBeaconTransfer(req, res);
+});
+
+app.all('/api/launch-lock/status', (req: Request, res: Response) => {
+  void handleLaunchLockStatus(req, res);
 });
 
 /* ========================================================================== */

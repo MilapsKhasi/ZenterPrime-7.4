@@ -1,12 +1,43 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Loader2, AlertCircle, KeyRound, X, ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
+import {
+  Loader2,
+  AlertCircle,
+  KeyRound,
+  X,
+  ChevronDown,
+  ChevronUp,
+  ShieldCheck,
+  ArrowLeft,
+  Mail,
+  Lock
+} from 'lucide-react';
 import { supabase, setDeviceVerifiedSession } from '../lib/supabase';
 import { ensureIDBUserScope } from '../lib/idb';
-import { activateLicenseKey, clearAllAccountLicenseCache, validateLicenseKeyFormat } from '../lib/licensing';
+import { storeBrowserVerificationKey } from '../lib/deviceAuth';
+import {
+  clearAllAccountLicenseCache,
+  getLicenseDeviceName,
+  getOrCreateDeviceFingerprint,
+  normalizeLicenseKey,
+  validateLicenseKeyFormat
+} from '../lib/licensing';
+import { stashSessionLicenseKeyForReceipt } from '../lib/licenseReceipt';
 import { useDeviceVerification } from '../context/DeviceVerificationContext';
+import { useLicense } from '../context/LicenseContext';
 
-type AuthStep = 'login' | 'signup';
+type AuthStep = 'login' | 'signup' | 'license_password' | 'license_zpin';
+
+interface VerifiedLicenseInfo {
+  id: string;
+  email: string;
+  plan: string;
+  billingPeriod: string;
+  status: string;
+  businessName: string | null;
+  expiresAt: string | null;
+  hasZPin: boolean;
+}
 
 const Auth = () => {
   const [authStep, setAuthStep] = useState<AuthStep>('login');
@@ -16,6 +47,17 @@ const Auth = () => {
   const [licenseKey, setLicenseKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // License activation login flow state
+  const [verifiedLicense, setVerifiedLicense] = useState<VerifiedLicenseInfo | null>(null);
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [pinStepToken, setPinStepToken] = useState<string | null>(null);
+  const [licensePassword, setLicensePassword] = useState('');
+  const [licenseConfirmPassword, setLicenseConfirmPassword] = useState('');
+  const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '']);
+  const [remainingPinAttempts, setRemainingPinAttempts] = useState<number | null>(null);
+  const [pinCooldownSeconds, setPinCooldownSeconds] = useState<number>(0);
+  const pinInputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // Forgot password & Forgot Z-PIN modals
   const [showForgotPwdModal, setShowForgotPwdModal] = useState(false);
@@ -27,8 +69,9 @@ const Auth = () => {
 
   const navigate = useNavigate();
   const { refreshDeviceStatus } = useDeviceVerification();
+  const { refreshLicense } = useLicense();
 
-  React.useEffect(() => {
+  useEffect(() => {
     const syncThemeClass = () => {
       const dark = localStorage.getItem('app_theme') === 'dark';
       document.documentElement.classList.toggle('dark', dark);
@@ -42,6 +85,23 @@ const Auth = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (pinCooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setPinCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pinCooldownSeconds]);
+
+  useEffect(() => {
+    if (authStep === 'license_zpin') {
+      const focusTimer = window.setTimeout(() => {
+        pinInputRefs.current[0]?.focus();
+      }, 60);
+      return () => window.clearTimeout(focusTimer);
+    }
+  }, [authStep]);
+
   const clearPreAuthFlags = async () => {
     localStorage.removeItem('use_offline_mode');
     localStorage.removeItem('zenter_investigation_mode');
@@ -53,21 +113,276 @@ const Auth = () => {
     }
   };
 
-  // Submit Login — delegates all Z-PIN setup vs verification checks to the authoritative DeviceVerificationContext + Gate
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email.trim() || !password) {
-      setError('Please enter your email and password.');
+  const resetLicenseFlow = (targetStep: 'login' | 'signup' = 'login') => {
+    setAuthStep(targetStep);
+    setVerifiedLicense(null);
+    setChallengeToken(null);
+    setPinStepToken(null);
+    setLicensePassword('');
+    setLicenseConfirmPassword('');
+    setPinDigits(['', '', '', '']);
+    setRemainingPinAttempts(null);
+    setPinCooldownSeconds(0);
+    setError(null);
+  };
+
+  // Step 1: Verify license key hint (first & last chars) + SHA-256 hash on server
+  const handleLicenseKeyLookup = async (rawKey: string) => {
+    const keyFormat = validateLicenseKeyFormat(rawKey);
+    if (!keyFormat.valid) {
+      setError(keyFormat.error || 'Invalid license key format.');
       return;
     }
 
-    const trimmedKey = licenseKey.trim();
-    if (trimmedKey) {
-      const keyFormat = validateLicenseKeyFormat(trimmedKey);
-      if (!keyFormat.valid) {
-        setError(keyFormat.error || 'Invalid license key format.');
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch('/api/license/lookup-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ licenseKey: keyFormat.normalized })
+      });
+
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.success || !data?.challengeToken || !data?.license) {
+        setError(data?.error || 'Invalid license activation key. Please check your key and try again.');
         return;
       }
+
+      setVerifiedLicense(data.license as VerifiedLicenseInfo);
+      setChallengeToken(String(data.challengeToken));
+      setPinStepToken(null);
+      setLicensePassword('');
+      setLicenseConfirmPassword('');
+      setPinDigits(['', '', '', '']);
+      setRemainingPinAttempts(null);
+      setPinCooldownSeconds(0);
+      setError(null);
+      setAuthStep('license_password');
+    } catch (err: any) {
+      console.error('License lookup error:', err);
+      setError('Connection Error: Unable to verify license key with the server. Please check your internet connection.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Step 2: Validate newly created account password before Z-PIN confirmation
+  const handleLicensePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challengeToken || !verifiedLicense) {
+      resetLicenseFlow('login');
+      setError('License verification session expired. Please enter your license key again.');
+      return;
+    }
+
+    if (licensePassword.length < 8) {
+      setError('Password must be at least 8 characters long.');
+      return;
+    }
+
+    if (!/[A-Za-z]/.test(licensePassword) || !/\d/.test(licensePassword)) {
+      setError('Password must include at least one letter and one number.');
+      return;
+    }
+
+    if (licensePassword !== licenseConfirmPassword) {
+      setError('Passwords do not match. Please re-enter the same password.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch('/api/license/verify-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeToken,
+          password: licensePassword,
+          confirmPassword: licenseConfirmPassword
+        })
+      });
+
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.success || !data?.pinStepToken) {
+        if (data?.code === 'CHALLENGE_EXPIRED') {
+          resetLicenseFlow('login');
+        }
+        setError(data?.error || 'Please choose a valid password and try again.');
+        return;
+      }
+
+      setPinStepToken(String(data.pinStepToken));
+      setPinDigits(['', '', '', '']);
+      setRemainingPinAttempts(null);
+      setPinCooldownSeconds(0);
+      setError(null);
+      setAuthStep('license_zpin');
+    } catch (err: any) {
+      console.error('License password setup error:', err);
+      setError('Connection Error: Unable to reach server. Please check your internet connection.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Step 3: Verify 4-digit Z-PIN hash on server, bind/activate license, sign into account & open workspaces
+  const handleLicenseZPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinStepToken || !verifiedLicense) {
+      resetLicenseFlow('login');
+      setError('Verification session expired. Please enter your license key again.');
+      return;
+    }
+
+    const pin = pinDigits.join('');
+    if (!/^\d{4}$/.test(pin)) {
+      setError('Please enter your 4-digit Z-PIN.');
+      return;
+    }
+
+    if (pinCooldownSeconds > 0) {
+      setError(`Too many failed attempts. Please wait ${pinCooldownSeconds} seconds.`);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch('/api/license/verify-zpin-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pinStepToken,
+          password: licensePassword,
+          pin,
+          deviceName: getLicenseDeviceName(),
+          deviceFingerprint: getOrCreateDeviceFingerprint()
+        })
+      });
+
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.success || !data?.session?.access_token || !data?.session?.refresh_token) {
+        if (data?.code === 'CHALLENGE_EXPIRED') {
+          resetLicenseFlow('login');
+        }
+        if (typeof data?.remainingAttempts === 'number') {
+          setRemainingPinAttempts(data.remainingAttempts);
+        }
+        if (typeof data?.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+          setPinCooldownSeconds(data.retryAfterSeconds);
+        }
+        setPinDigits(['', '', '', '']);
+        window.setTimeout(() => pinInputRefs.current[0]?.focus(), 40);
+        setError(data?.error || 'Incorrect Z-PIN. Please try again.');
+        return;
+      }
+
+      const targetUserId = String(data.user?.id || '');
+      await clearPreAuthFlags();
+      if (targetUserId) {
+        await ensureIDBUserScope(targetUserId);
+      }
+      if (data.browser_verification_key && targetUserId) {
+        await storeBrowserVerificationKey(String(data.browser_verification_key), targetUserId);
+      }
+      setDeviceVerifiedSession(true);
+
+      const { error: sessionErr } = await supabase.auth.setSession({
+        access_token: String(data.session.access_token),
+        refresh_token: String(data.session.refresh_token)
+      });
+      if (sessionErr) {
+        throw sessionErr;
+      }
+
+      await refreshDeviceStatus(true);
+      await refreshLicense();
+
+      stashSessionLicenseKeyForReceipt({
+        userId: targetUserId,
+        email: verifiedLicense.email,
+        plainLicenseKey: normalizeLicenseKey(licenseKey),
+        autoDownload: true
+      });
+
+      setLicenseKey('');
+      setLicensePassword('');
+      setLicenseConfirmPassword('');
+      setPinDigits(['', '', '', '']);
+      setChallengeToken(null);
+      setPinStepToken(null);
+      navigate('/companies', { replace: true });
+    } catch (err: any) {
+      console.error('License Z-PIN login error:', err);
+      setError(err?.message || 'Unable to complete sign-in. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePinDigitChange = (index: number, rawValue: string) => {
+    const cleaned = rawValue.replace(/\D/g, '');
+    if (!cleaned) {
+      setPinDigits((prev) => {
+        const next = [...prev];
+        next[index] = '';
+        return next;
+      });
+      return;
+    }
+
+    if (cleaned.length > 1) {
+      const chars = cleaned.slice(0, 4).split('');
+      setPinDigits((prev) => {
+        const next = [...prev];
+        for (let i = 0; i < 4; i++) {
+          next[i] = chars[i] || '';
+        }
+        return next;
+      });
+      const nextIdx = Math.min(chars.length, 3);
+      pinInputRefs.current[nextIdx]?.focus();
+      return;
+    }
+
+    setPinDigits((prev) => {
+      const next = [...prev];
+      next[index] = cleaned;
+      return next;
+    });
+    if (index < 3) {
+      pinInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handlePinKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !pinDigits[index] && index > 0) {
+      pinInputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      pinInputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 3) {
+      pinInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  // Submit Login — if a license activation key is entered, run the dedicated license key verification flow first
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const trimmedKey = licenseKey.trim();
+    if (trimmedKey) {
+      await handleLicenseKeyLookup(trimmedKey);
+      return;
+    }
+
+    if (!email.trim() || !password) {
+      setError('Please enter your email and password, or enter a license activation key.');
+      return;
     }
 
     setLoading(true);
@@ -101,23 +416,14 @@ const Auth = () => {
           console.warn('Upsert users table notice:', upsertErr);
         }
 
-        if (trimmedKey) {
-          const activationRes = await activateLicenseKey(trimmedKey);
-          if (!activationRes.success) {
-            setError(activationRes.error || 'License key verification failed. Check your key or clear the field to sign in without activating.');
-            return;
-          }
-        }
-
-        if (trimmedKey) {
-          const activationRes = await activateLicenseKey(trimmedKey);
-          if (!activationRes.success) {
-            setError(activationRes.error || 'Account created, but license key verification failed. Check the key or clear it to continue on your 14-day trial.');
-            return;
-          }
-        }
-
         await refreshDeviceStatus(true);
+
+        stashSessionLicenseKeyForReceipt({
+          userId,
+          email: authData.user.email || cleanEmail,
+          plainLicenseKey: null,
+          autoDownload: true
+        });
       }
 
       navigate('/companies');
@@ -137,11 +443,16 @@ const Auth = () => {
     }
   };
 
-  // Submit Signup — creates or signs into existing matching account, safely ensures profile row without overwriting z_pin,
-  // and lets DeviceVerificationGate present Z-PIN Setup (new account) or Z-PIN Entry (existing configured account).
+  // Submit Signup — if a license key is provided, verify it via the license flow instead of starting a trial
   const handleSignupNext = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const trimmedKey = licenseKey.trim();
+    if (trimmedKey) {
+      await handleLicenseKeyLookup(trimmedKey);
+      return;
+    }
 
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -152,15 +463,6 @@ const Auth = () => {
     if (!password || password.length < 6) {
       setError('Password must contain at least 6 characters.');
       return;
-    }
-
-    const trimmedKey = licenseKey.trim();
-    if (trimmedKey) {
-      const keyFormat = validateLicenseKeyFormat(trimmedKey);
-      if (!keyFormat.valid) {
-        setError(keyFormat.error || 'Invalid license key format.');
-        return;
-      }
     }
 
     setLoading(true);
@@ -259,6 +561,13 @@ const Auth = () => {
         }
 
         await refreshDeviceStatus(true);
+
+        stashSessionLicenseKeyForReceipt({
+          userId: activeUser.id,
+          email: cleanEmail,
+          plainLicenseKey: null,
+          autoDownload: true
+        });
       }
 
       navigate('/companies');
@@ -290,6 +599,15 @@ const Auth = () => {
       setForgotPwdLoading(false);
     }
   };
+
+  const hasLicenseKeyInput = licenseKey.trim().length > 0;
+  const formattedPlanLabel = verifiedLicense
+    ? `${verifiedLicense.plan === 'professional' ? 'Professional' : 'Standard'} · ${
+        verifiedLicense.billingPeriod
+          ? verifiedLicense.billingPeriod.charAt(0).toUpperCase() + verifiedLicense.billingPeriod.slice(1)
+          : 'Licensed'
+      }`
+    : '';
 
   return (
     <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
@@ -324,10 +642,10 @@ const Auth = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setForgotPwdEmail(email);
+                    setForgotPwdEmail(verifiedLicense?.email || email);
                     setShowForgotPwdModal(true);
                   }}
-                  className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-transparent dark:border-slate-700/80 text-xs font-semibold px-6 py-3 rounded-xl shadow-sm transition-all cursor-pointer inline-block"
+                  className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-transparent dark:border-slate-700/80 text-xs font-semibold px-6 py-3 rounded-xl transition-all cursor-pointer inline-block"
                 >
                   Forgot Password ? <span className="text-[#1865E8] dark:text-blue-400 font-bold underline">Reset</span>
                 </button>
@@ -338,37 +656,39 @@ const Auth = () => {
           {/* Right Column (Inner Card Form) */}
           <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-transparent dark:border-slate-800 rounded-[10px] w-[568px] max-w-full h-[500px] overflow-y-auto p-6 sm:p-10 flex flex-col justify-between transition-colors">
             <div>
-              <div className="flex items-center gap-4 mb-8">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthStep('login');
-                    setError(null);
-                  }}
-                  className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                    authStep === 'login'
-                      ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
-                  }`}
-                >
-                  Login to Existing Account
-                </button>
+              {(authStep === 'login' || authStep === 'signup') && (
+                <div className="flex items-center gap-4 mb-8">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthStep('login');
+                      setError(null);
+                    }}
+                    className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                      authStep === 'login'
+                        ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
+                    }`}
+                  >
+                    Login to Existing Account
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthStep('signup');
-                    setError(null);
-                  }}
-                  className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                    authStep === 'signup'
-                      ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
-                  }`}
-                >
-                  Create New Account
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthStep('signup');
+                      setError(null);
+                    }}
+                    className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                      authStep === 'signup'
+                        ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
+                    }`}
+                  >
+                    Create New Account
+                  </button>
+                </div>
+              )}
 
               {error && (
                 <div className="p-3 mb-5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs rounded-xl flex items-start gap-2">
@@ -386,7 +706,7 @@ const Auth = () => {
                     </label>
                     <input
                       type="email"
-                      required
+                      required={!hasLicenseKeyInput}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Enter email"
@@ -400,7 +720,7 @@ const Auth = () => {
                     </label>
                     <input
                       type="password"
-                      required
+                      required={!hasLicenseKeyInput}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter password"
@@ -425,12 +745,12 @@ const Auth = () => {
                           type="text"
                           value={licenseKey}
                           onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
-                          placeholder="Enter license key from ZenterPrime website (e.g. ZP-PRO-XXXX-XXXX)"
+                          placeholder="Enter your license activation key"
                           className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                         />
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
                           <ShieldCheck className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
-                          <span>Verified securely against your account email after login.</span>
+                          <span>Enter your license key and click Get Started to set up your account password.</span>
                         </p>
                       </div>
                     )}
@@ -439,12 +759,12 @@ const Auth = () => {
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center justify-center cursor-pointer disabled:opacity-50 mt-6"
+                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer disabled:opacity-50 mt-6"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>{licenseKey.trim() ? 'Verifying Account & License...' : 'Verifying Credentials...'}</span>
+                        <span>{hasLicenseKeyInput ? 'Verifying License Key...' : 'Verifying Credentials...'}</span>
                       </>
                     ) : (
                       <span>Get Started &gt;</span>
@@ -462,7 +782,7 @@ const Auth = () => {
                     </label>
                     <input
                       type="email"
-                      required
+                      required={!hasLicenseKeyInput}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Create or register with existing email"
@@ -476,7 +796,7 @@ const Auth = () => {
                     </label>
                     <input
                       type="password"
-                      required
+                      required={!hasLicenseKeyInput}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Create or enter password (min 6 characters)"
@@ -501,7 +821,7 @@ const Auth = () => {
                           type="text"
                           value={licenseKey}
                           onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
-                          placeholder="Enter license key from ZenterPrime website (e.g. ZP-STD-XXXX-XXXX)"
+                          placeholder="Enter your license activation key"
                           className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
                         />
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
@@ -515,15 +835,190 @@ const Auth = () => {
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center justify-center cursor-pointer mt-6 disabled:opacity-50"
+                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer mt-6 disabled:opacity-50"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>{licenseKey.trim() ? 'Activating Account & License...' : 'Checking Account...'}</span>
+                        <span>{hasLicenseKeyInput ? 'Verifying License Key...' : 'Checking Account...'}</span>
                       </>
                     ) : (
                       <span>Next &gt;</span>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              {/* STEP 2: License Verified -> Setup Account Password */}
+              {authStep === 'license_password' && verifiedLicense && (
+                <form onSubmit={handleLicensePasswordSubmit} className="space-y-4 text-left">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => resetLicenseFlow('login')}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Sign In</span>
+                    </button>
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      Step 1 of 2
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-medium text-slate-900 dark:text-white tracking-tight">
+                      Setup your account password
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      {formattedPlanLabel}
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 block">
+                      Licensed Account Email
+                    </label>
+                    <div className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-700 dark:text-slate-200 flex items-center gap-2.5 select-all">
+                      <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                      <span className="truncate">{verifiedLicense.email}</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 block">
+                      Create New Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="password"
+                        required
+                        autoFocus
+                        minLength={8}
+                        value={licensePassword}
+                        onChange={(e) => setLicensePassword(e.target.value)}
+                        placeholder="Create a new password (min 8 chars, letters & numbers)"
+                        className="w-full pl-10 pr-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 block">
+                      Confirm Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={licenseConfirmPassword}
+                        onChange={(e) => setLicenseConfirmPassword(e.target.value)}
+                        placeholder="Re-enter your new password"
+                        className="w-full pl-10 pr-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-3 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                        <span>Validating Password...</span>
+                      </>
+                    ) : (
+                      <span>Continue to Z-PIN &gt;</span>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              {/* STEP 3: Confirm 4-Digit Z-PIN -> Sign In & Open Workspaces */}
+              {authStep === 'license_zpin' && verifiedLicense && (
+                <form onSubmit={handleLicenseZPinSubmit} className="space-y-6 text-left">
+                  <div className="flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthStep('license_password');
+                        setPinDigits(['', '', '', '']);
+                        setError(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Password</span>
+                    </button>
+                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      Step 2 of 2
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-medium text-slate-900 dark:text-white tracking-tight">
+                      Enter your Z-PIN
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Confirm the 4-digit Z-PIN for <span className="text-slate-700 dark:text-slate-200 font-medium">{verifiedLicense.email}</span>
+                    </p>
+                  </div>
+
+                  <div className="pt-2">
+                    <div className="flex items-center justify-start gap-3">
+                      {pinDigits.map((digit, index) => (
+                        <input
+                          key={index}
+                          ref={(el) => {
+                            pinInputRefs.current[index] = el;
+                          }}
+                          type="password"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={4}
+                          disabled={loading || pinCooldownSeconds > 0}
+                          value={digit}
+                          onChange={(e) => handlePinDigitChange(index, e.target.value)}
+                          onKeyDown={(e) => handlePinKeyDown(index, e)}
+                          aria-label={`Z-PIN digit ${index + 1}`}
+                          className="w-14 h-14 text-center text-xl font-semibold tracking-widest bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all disabled:opacity-50"
+                        />
+                      ))}
+                    </div>
+
+                    {pinCooldownSeconds > 0 ? (
+                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-3">
+                        Too many failed attempts. Try again in {pinCooldownSeconds}s.
+                      </p>
+                    ) : remainingPinAttempts !== null ? (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-3">
+                        {remainingPinAttempts} {remainingPinAttempts === 1 ? 'attempt' : 'attempts'} remaining.
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-3 flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                        <span>Verified securely against your hashed Z-PIN on the server.</span>
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading || pinDigits.join('').length !== 4 || pinCooldownSeconds > 0}
+                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                        <span>Verifying Z-PIN &amp; Signing In...</span>
+                      </>
+                    ) : (
+                      <span>Verify &amp; Open Workspaces &gt;</span>
                     )}
                   </button>
                 </form>

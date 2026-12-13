@@ -2218,6 +2218,53 @@ const resilientAuth = {
       return { data: null, error: err };
     }
   },
+  async setSession(params: { access_token: string; refresh_token: string }) {
+    try {
+      const res = await realSupabase.auth.setSession(params);
+      if (res?.error) {
+        return res;
+      }
+      const user = res?.data?.user || res?.data?.session?.user;
+      if (user) {
+        localStorage.removeItem('use_offline_mode');
+        if (localStorage.getItem('activeCompanyId') === 'local-company-1') {
+          localStorage.removeItem('activeCompanyId');
+          localStorage.removeItem('activeCompanyName');
+        }
+        localStorage.setItem('local_session_user', JSON.stringify(user));
+        notifyAuthListeners('SIGNED_IN', res.data.session);
+      }
+      return res;
+    } catch (err: any) {
+      return { data: { user: null, session: null }, error: err };
+    }
+  },
+  async refreshSession(currentSession?: { refresh_token: string }) {
+    try {
+      const res = await realSupabase.auth.refreshSession(currentSession);
+      const user = res?.data?.user || res?.data?.session?.user;
+      if (!res?.error && user) {
+        localStorage.setItem('local_session_user', JSON.stringify(user));
+      }
+      return res;
+    } catch (err: any) {
+      return { data: { user: null, session: null }, error: err };
+    }
+  },
+  async updateUser(attributes: any, options?: any) {
+    try {
+      return await realSupabase.auth.updateUser(attributes, options);
+    } catch (err: any) {
+      return { data: { user: null }, error: err };
+    }
+  },
+  async resetPasswordForEmail(email: string, options?: any) {
+    try {
+      return await realSupabase.auth.resetPasswordForEmail(email, options);
+    } catch (err: any) {
+      return { data: null, error: err };
+    }
+  },
   async signOut(opts?: any) {
     if (typeof window !== 'undefined') {
       try {
