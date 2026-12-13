@@ -397,7 +397,21 @@ const Auth = () => {
         password
       });
 
-      if (loginError) throw loginError;
+      if (loginError) {
+        const rawMsg = String(loginError.message || 'Authentication failed.');
+        let msg = rawMsg;
+        if (rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError')) {
+          msg = 'Connection Error: Unable to reach server. Please check your internet connection.';
+        } else if (rawMsg.toLowerCase().includes('invalid login credentials')) {
+          msg = 'Invalid email or password. Please check your credentials, reset your password, or sign in with your License Activation Key.';
+        } else if (rawMsg.toLowerCase().includes('email not confirmed')) {
+          msg = 'Email address not yet confirmed. Please check your email inbox to verify your account.';
+        } else if (rawMsg.toLowerCase().includes('rate limit') || rawMsg.toLowerCase().includes('too many requests')) {
+          msg = 'Too many login attempts. Please wait a moment and try again.';
+        }
+        setError(msg);
+        return;
+      }
 
       if (authData?.user) {
         const userId = authData.user.id;
@@ -428,14 +442,16 @@ const Auth = () => {
 
       navigate('/companies');
     } catch (err: any) {
-      console.error('Login error:', err);
-      let msg = err.message || 'Authentication failed.';
-      if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || err.name === 'TypeError') {
+      const rawMsg = String(err?.message || 'Authentication failed.');
+      let msg = rawMsg;
+      if (rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError') || err?.name === 'TypeError') {
         msg = 'Connection Error: Unable to reach server. Please check your internet connection.';
-      } else if (msg.includes('Invalid login credentials')) {
-        msg = 'Invalid email or password. Please verify your credentials or create a new account.';
-      } else if (msg.includes('Email not confirmed')) {
+      } else if (rawMsg.toLowerCase().includes('invalid login credentials')) {
+        msg = 'Invalid email or password. Please check your credentials, reset your password, or sign in with your License Activation Key.';
+      } else if (rawMsg.toLowerCase().includes('email not confirmed')) {
         msg = 'Email address not yet confirmed. Please check your email inbox to verify your account.';
+      } else {
+        console.warn('Login notice:', rawMsg);
       }
       setError(msg);
     } finally {
@@ -572,10 +588,12 @@ const Auth = () => {
 
       navigate('/companies');
     } catch (err: any) {
-      console.error('Signup error:', err);
-      let msg = err.message || 'Failed to initialize account.';
-      if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || err.name === 'TypeError') {
+      const rawMsg = String(err?.message || 'Failed to initialize account.');
+      let msg = rawMsg;
+      if (rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError') || err?.name === 'TypeError') {
         msg = 'Connection Error: Unable to reach server. Please check your internet connection.';
+      } else {
+        console.warn('Signup notice:', rawMsg);
       }
       setError(msg);
     } finally {
