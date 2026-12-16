@@ -20,6 +20,7 @@ import {
   fetchAccountLicenseState,
   fetchAccountTrialPlan,
   isActivePaidLifecycleState,
+  isBuiltinDeveloperEmail,
   isDeveloperFlagEnabled,
   persistAccountTrialPlan,
   sendLicenseBeaconHeartbeat,
@@ -126,8 +127,15 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSnapshot(nextSnap);
     if (nextSnap && nextSnap.userId === userId) {
       setActiveRuntimeLicense(userId, nextSnap);
-      const legacyType = mapPlanToLegacyType(nextSnap.plan, nextSnap.lifecycleState);
-      applyEditionTheme(nextSnap.plan === 'professional' ? 'professional' : legacyType);
+      const isDevAccount =
+        isDeveloperFlagEnabled(nextSnap.isDeveloper) || isBuiltinDeveloperEmail(nextSnap.email);
+      if (isDevAccount) {
+        applyEditionTheme('developer', { isDeveloper: true });
+      } else if (nextSnap.plan === 'professional') {
+        applyEditionTheme('professional');
+      } else {
+        applyEditionTheme('standard');
+      }
     } else {
       clearActiveRuntimeLicense();
       applyEditionTheme('standard');

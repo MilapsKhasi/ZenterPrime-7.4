@@ -25,6 +25,7 @@ import {
 import { stashSessionLicenseKeyForReceipt } from '../lib/licenseReceipt';
 import { useDeviceVerification } from '../context/DeviceVerificationContext';
 import { useLicense } from '../context/LicenseContext';
+import { PinVerifyButton, type PinButtonAnimPhase } from '../components/PinVerifyButton';
 
 type AuthStep = 'login' | 'signup' | 'license_password' | 'license_zpin';
 
@@ -57,7 +58,9 @@ const Auth = () => {
   const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '']);
   const [remainingPinAttempts, setRemainingPinAttempts] = useState<number | null>(null);
   const [pinCooldownSeconds, setPinCooldownSeconds] = useState<number>(0);
+  const [pinBtnPhase, setPinBtnPhase] = useState<PinButtonAnimPhase>('idle');
   const pinInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const pinAnimTimersRef = useRef<number[]>([]);
 
   // Forgot password & Forgot Z-PIN modals
   const [showForgotPwdModal, setShowForgotPwdModal] = useState(false);
@@ -102,10 +105,19 @@ const Auth = () => {
     }
   }, [authStep]);
 
+  useEffect(() => {
+    return () => {
+      pinAnimTimersRef.current.forEach((id) => window.clearTimeout(id));
+      pinAnimTimersRef.current = [];
+    };
+  }, []);
+
   const clearPreAuthFlags = async () => {
     localStorage.removeItem('use_offline_mode');
     localStorage.removeItem('zenter_investigation_mode');
     localStorage.removeItem('device_last_verified');
+    localStorage.removeItem('zenter_launch_lock_state_v1');
+    localStorage.removeItem('zenter_launch_lock_state_v2');
     await clearAllAccountLicenseCache();
     if (localStorage.getItem('activeCompanyId') === 'local-company-1') {
       localStorage.removeItem('activeCompanyId');
@@ -123,6 +135,7 @@ const Auth = () => {
     setPinDigits(['', '', '', '']);
     setRemainingPinAttempts(null);
     setPinCooldownSeconds(0);
+    setPinBtnPhase('idle');
     setError(null);
   };
 
@@ -249,7 +262,9 @@ const Auth = () => {
       return;
     }
 
+    const startedAt = Date.now();
     setLoading(true);
+    setPinBtnPhase('verifying');
     setError(null);
 
     try {
@@ -276,6 +291,8 @@ const Auth = () => {
         if (typeof data?.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
           setPinCooldownSeconds(data.retryAfterSeconds);
         }
+        setPinBtnPhase('idle');
+        setLoading(false);
         setPinDigits(['', '', '', '']);
         window.setTimeout(() => pinInputRefs.current[0]?.focus(), 40);
         setError(data?.error || 'Incorrect Z-PIN. Please try again.');
@@ -310,18 +327,30 @@ const Auth = () => {
         autoDownload: true
       });
 
-      setLicenseKey('');
-      setLicensePassword('');
-      setLicenseConfirmPassword('');
-      setPinDigits(['', '', '', '']);
-      setChallengeToken(null);
-      setPinStepToken(null);
-      navigate('/companies', { replace: true });
+      const elapsed = Date.now() - startedAt;
+      const waitSlideIn = Math.max(0, 460 - elapsed);
+
+      const toSuccess = window.setTimeout(() => {
+        setPinBtnPhase('success');
+        const toNav = window.setTimeout(() => {
+          setLicenseKey('');
+          setLicensePassword('');
+          setLicenseConfirmPassword('');
+          setPinDigits(['', '', '', '']);
+          setChallengeToken(null);
+          setPinStepToken(null);
+          setLoading(false);
+          setPinBtnPhase('idle');
+          navigate('/companies', { replace: true });
+        }, 1300);
+        pinAnimTimersRef.current.push(toNav);
+      }, waitSlideIn);
+      pinAnimTimersRef.current.push(toSuccess);
     } catch (err: any) {
       console.error('License Z-PIN login error:', err);
-      setError(err?.message || 'Unable to complete sign-in. Please try again.');
-    } finally {
+      setPinBtnPhase('idle');
       setLoading(false);
+      setError(err?.message || 'Unable to complete sign-in. Please try again.');
     }
   };
 
@@ -336,26 +365,20 @@ const Auth = () => {
       return;
     }
 
-    if (cleaned.length > 1) {
+    if (cleaned.length >= 4) {
       const chars = cleaned.slice(0, 4).split('');
-      setPinDigits((prev) => {
-        const next = [...prev];
-        for (let i = 0; i < 4; i++) {
-          next[i] = chars[i] || '';
-        }
-        return next;
-      });
-      const nextIdx = Math.min(chars.length, 3);
-      pinInputRefs.current[nextIdx]?.focus();
+      setPinDigits([chars[0] || '', chars[1] || '', chars[2] || '', chars[3] || '']);
+      pinInputRefs.current[3]?.focus();
       return;
     }
 
+    const nextDigit = cleaned.slice(-1);
     setPinDigits((prev) => {
       const next = [...prev];
-      next[index] = cleaned;
+      next[index] = nextDigit;
       return next;
     });
-    if (index < 3) {
+    if (index < 3 && nextDigit) {
       pinInputRefs.current[index + 1]?.focus();
     }
   };
@@ -627,134 +650,166 @@ const Auth = () => {
       }`
     : '';
 
+  const isPinStep = authStep === 'license_zpin' && Boolean(verifiedLicense);
+
   return (
-    <div className="min-h-screen bg-[#F0F2F6] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
-      <div className="w-full max-w-[1040px] rounded-[15px] p-5 sm:p-7 transition-all duration-300 bg-[#1865E8] dark:bg-[#144bb3]">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch min-h-[500px]">
-          {/* Left Column (Brand & Heading) */}
-          <div className="md:col-span-5 flex flex-col justify-between py-6 px-4 sm:px-6 text-left">
-            <div>
-              <h1 className="text-white text-2xl sm:text-3xl font-medium tracking-tight">
-                Welcome to
-              </h1>
-              <h2 className="text-white text-3xl sm:text-4xl font-bold tracking-tight mt-0.5">
-                ZenterPrime
-              </h2>
-              <p className="text-white/80 text-xs sm:text-sm mt-4 font-normal">
-                Your Digital Finance Desk
-              </p>
-            </div>
+    <div className="min-h-screen bg-[#EEF0F4] dark:bg-slate-950 flex items-center justify-center p-4 sm:p-8 font-sans transition-colors">
+      <div className="w-full max-w-[1000px] bg-white dark:bg-slate-900 border border-[#D4D7DF] dark:border-slate-800 rounded-[10px] shadow-[0_3px_0_0_rgba(15,23,42,0.06)] dark:shadow-[0_3px_0_0_rgba(0,0,0,0.45)] p-6 sm:p-[28px] transition-colors">
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_520px] gap-6 md:gap-8 items-stretch min-h-[508px]">
+          {/* Left Column (Brand & Secondary Actions) */}
+          <div className="flex flex-col justify-between py-3 sm:py-4 pl-2 sm:pl-5 pr-2 text-left">
+            {isPinStep ? (
+              <>
+                <div>
+                  <h1 className="text-[22px] sm:text-[24px] font-normal text-[#1E1E24] dark:text-slate-100 leading-[1.3] tracking-[-0.01em]">
+                    We respect
+                  </h1>
+                  <h2 className="inline-block text-[34px] sm:text-[38px] font-bold leading-[1.15] tracking-[-0.02em] mt-1 bg-gradient-to-r from-[#2EC4B6] via-[#3A82D5] to-[#4338CA] bg-clip-text text-transparent">
+                    your privacy
+                  </h2>
+                  <p className="mt-4 text-[13px] leading-[1.55] text-[#6B7280] dark:text-slate-400 max-w-[295px]">
+                    We recommend you to setup your Z-PIN before you start managing your business to stay protected.
+                  </p>
+                </div>
 
-            <div className="mt-8 space-y-3">
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowForgotPinModal(true)}
-                  className="text-white/90 hover:text-white text-xs font-normal cursor-pointer transition-colors"
-                >
-                  Forgot Z-PIN ? <span className="underline font-bold">Reset</span>
-                </button>
-              </div>
+                <div className="mt-10 md:mt-0">
+                  <button
+                    type="button"
+                    onClick={() => resetLicenseFlow('login')}
+                    className="text-[13.5px] font-normal text-[#EF4444] hover:text-[#DC2626] dark:text-rose-400 dark:hover:text-rose-300 cursor-pointer transition-colors"
+                  >
+                    Back to Sign in
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <h1 className="text-[22px] sm:text-[24px] font-normal text-[#1E1E24] dark:text-slate-100 leading-[1.3] tracking-[-0.01em]">
+                    Welcome to
+                  </h1>
+                  <h2 className="text-[34px] sm:text-[38px] font-bold text-primary dark:text-[var(--primary-on-dark)] leading-[1.15] tracking-[-0.02em] mt-1.5">
+                    ZenterPrime
+                  </h2>
+                </div>
 
-              <div>
+                <div className="mt-10 md:mt-0 space-y-3.5">
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotPinModal(true)}
+                      className="text-[13px] font-normal text-[#334155] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white cursor-pointer transition-colors"
+                    >
+                      Forgot Z-PIN ?{' '}
+                      <span className="font-bold text-[#0F172A] dark:text-white">Reset</span>
+                    </button>
+                  </div>
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotPwdEmail(verifiedLicense?.email || email);
+                        setShowForgotPwdModal(true);
+                      }}
+                      className="inline-flex items-center bg-[#F1F3F7] hover:bg-[#E7E9F0] dark:bg-slate-800 dark:hover:bg-slate-700/80 text-[#334155] dark:text-slate-200 text-[13px] font-normal px-4 py-2.5 rounded-[5px] transition-colors cursor-pointer"
+                    >
+                      Forgot password ?{' '}
+                      <span className="font-bold text-[#0F172A] dark:text-white ml-1">Reset</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Right Column (Inset Soft-Gray Form Card) */}
+          <div className="bg-[#F4F5F8] dark:bg-slate-800/60 border border-[#E0E3EB] dark:border-slate-700/80 rounded-[8px] w-full min-h-[508px] p-6 sm:p-[34px] flex flex-col justify-between transition-colors">
+            {(authStep === 'login' || authStep === 'signup') && (
+              <div className="grid grid-cols-2 bg-[#ECEEF3] dark:bg-slate-900/70 p-[3px] rounded-[7px]">
                 <button
                   type="button"
                   onClick={() => {
-                    setForgotPwdEmail(verifiedLicense?.email || email);
-                    setShowForgotPwdModal(true);
+                    setAuthStep('login');
+                    setError(null);
                   }}
-                  className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-transparent dark:border-slate-700/80 text-xs font-semibold px-6 py-3 rounded-xl transition-all cursor-pointer inline-block"
+                  className={`py-[10px] px-3 text-[13px] rounded-[5px] transition-all cursor-pointer whitespace-nowrap truncate ${
+                    authStep === 'login'
+                      ? 'bg-white dark:bg-slate-800 text-[#111827] dark:text-white font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                      : 'bg-transparent text-[#4B5563] dark:text-slate-400 hover:text-[#111827] dark:hover:text-slate-200 font-normal'
+                  }`}
                 >
-                  Forgot Password ? <span className="text-[#1865E8] dark:text-blue-400 font-bold underline">Reset</span>
+                  Login to existing account
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthStep('signup');
+                    setError(null);
+                  }}
+                  className={`py-[10px] px-3 text-[13px] rounded-[5px] transition-all cursor-pointer whitespace-nowrap truncate ${
+                    authStep === 'signup'
+                      ? 'bg-white dark:bg-slate-800 text-[#111827] dark:text-white font-medium shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                      : 'bg-transparent text-[#4B5563] dark:text-slate-400 hover:text-[#111827] dark:hover:text-slate-200 font-normal'
+                  }`}
+                >
+                  Create new account
                 </button>
               </div>
-            </div>
-          </div>
+            )}
 
-          {/* Right Column (Inner Card Form) */}
-          <div className="md:col-span-7 bg-white dark:bg-slate-900 border border-transparent dark:border-slate-800 rounded-[10px] w-[568px] max-w-full h-[500px] overflow-y-auto p-6 sm:p-10 flex flex-col justify-between transition-colors">
-            <div>
-              {(authStep === 'login' || authStep === 'signup') && (
-                <div className="flex items-center gap-4 mb-8">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthStep('login');
-                      setError(null);
-                    }}
-                    className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                      authStep === 'login'
-                        ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
-                    }`}
-                  >
-                    Login to Existing Account
-                  </button>
+            {error && (
+              <div className="p-3 mt-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-[12.5px] rounded-[6px] flex items-start gap-2 text-left">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                <span>{error}</span>
+              </div>
+            )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthStep('signup');
-                      setError(null);
-                    }}
-                    className={`text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
-                      authStep === 'signup'
-                        ? 'bg-[#1865E8] text-white px-7 py-2.5 rounded-xl'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white px-4 py-2.5'
-                    }`}
-                  >
-                    Create New Account
-                  </button>
-                </div>
-              )}
-
-              {error && (
-                <div className="p-3 mb-5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 text-xs rounded-xl flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
-                  <span>{error}</span>
-                </div>
-              )}
-
-              {/* FORM: Login */}
-              {authStep === 'login' && (
-                <form onSubmit={handleLoginSubmit} className="space-y-6 text-left">
+            {/* FORM: Login */}
+            {authStep === 'login' && (
+              <form onSubmit={handleLoginSubmit} className="flex-1 flex flex-col justify-between mt-9 text-left">
+                <div className="space-y-6">
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
-                      Enter Registered Email Address
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-2 block">
+                      Enter registered email
                     </label>
                     <input
                       type="email"
                       required={!hasLicenseKeyInput}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Enter email"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                      placeholder="Enter email address"
+                      className="zp-auth-input w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13.5px] text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
-                      Enter Registered Account Password
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-2 block">
+                      Enter account password
                     </label>
                     <input
                       type="password"
                       required={!hasLicenseKeyInput}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter password"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                      placeholder="Enter your account password"
+                      className="zp-auth-input w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13.5px] text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                     />
                   </div>
 
-                  <div className="pt-1">
+                  <div className="pt-0.5">
                     <button
                       type="button"
                       onClick={() => setShowLicenseField((prev) => !prev)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] dark:text-blue-400 hover:text-[#1357CE] dark:hover:text-blue-300 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-[13px] font-normal text-primary dark:text-[var(--primary-on-dark)] hover:text-primary-dark cursor-pointer transition-colors"
                     >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>Have a License Activation Key? (Optional)</span>
-                      {showLicenseField ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      <span>Already have a license / product key ?</span>
+                      {showLicenseField ? (
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      )}
                     </button>
 
                     {showLicenseField && (
@@ -763,74 +818,81 @@ const Auth = () => {
                           type="text"
                           value={licenseKey}
                           onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
-                          placeholder="Enter your license activation key"
-                          className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                          placeholder="Enter your license / product key"
+                          className="zp-auth-input w-full h-[40px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13px] font-mono uppercase text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                         />
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                          <ShieldCheck className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
-                          <span>Enter your license key and click Get Started to set up your account password.</span>
+                        <p className="text-[12px] text-[#6B7280] dark:text-slate-400 mt-1.5 flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                          <span>Enter your license key and click Get Started to set up your account.</span>
                         </p>
                       </div>
                     )}
                   </div>
+                </div>
 
+                <div className="mt-auto pt-8">
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer disabled:opacity-50 mt-6"
+                    className="w-full h-[42px] bg-primary hover:bg-primary-dark text-white font-medium text-[13.5px] rounded-[5px] transition-colors flex items-center justify-center cursor-pointer disabled:opacity-50"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>{hasLicenseKeyInput ? 'Verifying License Key...' : 'Verifying Credentials...'}</span>
+                        <span>{hasLicenseKeyInput ? 'Verifying License Key...' : 'Signing In...'}</span>
                       </>
                     ) : (
-                      <span>Get Started &gt;</span>
+                      <span>Get Started</span>
                     )}
                   </button>
-                </form>
-              )}
+                </div>
+              </form>
+            )}
 
-              {/* FORM: Signup */}
-              {authStep === 'signup' && (
-                <form onSubmit={handleSignupNext} className="space-y-6 text-left">
+            {/* FORM: Signup */}
+            {authStep === 'signup' && (
+              <form onSubmit={handleSignupNext} className="flex-1 flex flex-col justify-between mt-9 text-left">
+                <div className="space-y-6">
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
-                      Register Email Address
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-2 block">
+                      Enter email address
                     </label>
                     <input
                       type="email"
                       required={!hasLicenseKeyInput}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="Create or register with existing email"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                      placeholder="Enter email address"
+                      className="zp-auth-input w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13.5px] text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                     />
                   </div>
 
                   <div>
-                    <label className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2 block">
-                      Register Account Password
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-2 block">
+                      Create account password
                     </label>
                     <input
                       type="password"
                       required={!hasLicenseKeyInput}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Create or enter password (min 6 characters)"
-                      className="w-full px-4 py-3 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                      placeholder="Create a password (min 6 characters)"
+                      className="zp-auth-input w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13.5px] text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                     />
                   </div>
 
-                  <div className="pt-1">
+                  <div className="pt-0.5">
                     <button
                       type="button"
                       onClick={() => setShowLicenseField((prev) => !prev)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1865E8] dark:text-blue-400 hover:text-[#1357CE] dark:hover:text-blue-300 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-[13px] font-normal text-primary dark:text-[var(--primary-on-dark)] hover:text-primary-dark cursor-pointer transition-colors"
                     >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>Have a License Activation Key? (Optional)</span>
-                      {showLicenseField ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      <span>Already have a license / product key ?</span>
+                      {showLicenseField ? (
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      )}
                     </button>
 
                     {showLicenseField && (
@@ -839,76 +901,80 @@ const Auth = () => {
                           type="text"
                           value={licenseKey}
                           onChange={(e) => setLicenseKey(e.target.value.toUpperCase())}
-                          placeholder="Enter your license activation key"
-                          className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-xs font-mono uppercase text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                          placeholder="Enter your license / product key"
+                          className="zp-auth-input w-full h-[40px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13px] font-mono uppercase text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                         />
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1">
-                          <ShieldCheck className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                        <p className="text-[12px] text-[#6B7280] dark:text-slate-400 mt-1.5 flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
                           <span>Leave blank to start your 14-day free trial automatically.</span>
                         </p>
                       </div>
                     )}
                   </div>
+                </div>
 
+                <div className="mt-auto pt-8">
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer mt-6 disabled:opacity-50"
+                    className="w-full h-[42px] bg-primary hover:bg-primary-dark text-white font-medium text-[13.5px] rounded-[5px] transition-colors flex items-center justify-center cursor-pointer disabled:opacity-50"
                   >
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>{hasLicenseKeyInput ? 'Verifying License Key...' : 'Checking Account...'}</span>
+                        <span>{hasLicenseKeyInput ? 'Verifying License Key...' : 'Creating Account...'}</span>
                       </>
                     ) : (
-                      <span>Next &gt;</span>
+                      <span>Get Started</span>
                     )}
                   </button>
-                </form>
-              )}
+                </div>
+              </form>
+            )}
 
-              {/* STEP 2: License Verified -> Setup Account Password */}
-              {authStep === 'license_password' && verifiedLicense && (
-                <form onSubmit={handleLicensePasswordSubmit} className="space-y-4 text-left">
+            {/* STEP 2: License Verified -> Setup Account Password */}
+            {authStep === 'license_password' && verifiedLicense && (
+              <form onSubmit={handleLicensePasswordSubmit} className="flex-1 flex flex-col justify-between text-left">
+                <div className="space-y-4">
                   <div className="flex items-center justify-between">
                     <button
                       type="button"
                       onClick={() => resetLicenseFlow('login')}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1.5 text-[13px] font-normal text-[#4B5563] dark:text-slate-400 hover:text-[#111827] dark:hover:text-slate-200 cursor-pointer transition-colors"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>Back to Sign In</span>
                     </button>
-                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    <span className="text-[12px] text-[#6B7280] dark:text-slate-400">
                       Step 1 of 2
                     </span>
                   </div>
 
                   <div>
-                    <h3 className="text-lg font-medium text-slate-900 dark:text-white tracking-tight">
+                    <h3 className="text-[17px] font-semibold text-[#111827] dark:text-white tracking-tight">
                       Setup your account password
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    <p className="text-[12.5px] text-[#6B7280] dark:text-slate-400 mt-0.5">
                       {formattedPlanLabel}
                     </p>
                   </div>
 
                   <div>
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 block">
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-1.5 block">
                       Licensed Account Email
                     </label>
-                    <div className="w-full px-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-700 dark:text-slate-200 flex items-center gap-2.5 select-all">
-                      <Mail className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                    <div className="w-full h-[42px] px-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 rounded-[6px] text-[13.5px] text-[#374151] dark:text-slate-200 flex items-center gap-2.5 select-all">
+                      <Mail className="w-4 h-4 text-[#9CA3AF] shrink-0" />
                       <span className="truncate">{verifiedLicense.email}</span>
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 block">
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-1.5 block">
                       Create New Password
                     </label>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Lock className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="password"
                         required
@@ -916,18 +982,18 @@ const Auth = () => {
                         minLength={8}
                         value={licensePassword}
                         onChange={(e) => setLicensePassword(e.target.value)}
-                        placeholder="Create a new password (min 8 chars, letters & numbers)"
-                        className="w-full pl-10 pr-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                        placeholder="Min 8 chars, letters & numbers"
+                        className="zp-auth-input w-full h-[42px] pl-10 pr-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13.5px] text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 block">
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200 mb-1.5 block">
                       Confirm Password
                     </label>
                     <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Lock className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="password"
                         required
@@ -935,15 +1001,17 @@ const Auth = () => {
                         value={licenseConfirmPassword}
                         onChange={(e) => setLicenseConfirmPassword(e.target.value)}
                         placeholder="Re-enter your new password"
-                        className="w-full pl-10 pr-4 py-2.5 bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all"
+                        className="zp-auth-input w-full h-[42px] pl-10 pr-3.5 bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[13.5px] text-[#111827] dark:text-slate-100 placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary"
                       />
                     </div>
                   </div>
+                </div>
 
+                <div className="mt-auto pt-6">
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full py-3 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer disabled:opacity-50"
+                    className="w-full h-[42px] bg-primary hover:bg-primary-dark text-white font-medium text-[13.5px] rounded-[5px] transition-colors flex items-center justify-center cursor-pointer disabled:opacity-50"
                   >
                     {loading ? (
                       <>
@@ -951,97 +1019,77 @@ const Auth = () => {
                         <span>Validating Password...</span>
                       </>
                     ) : (
-                      <span>Continue to Z-PIN &gt;</span>
+                      <span>Continue to Z-PIN</span>
                     )}
                   </button>
-                </form>
-              )}
+                </div>
+              </form>
+            )}
 
-              {/* STEP 3: Confirm 4-Digit Z-PIN -> Sign In & Open Workspaces */}
-              {authStep === 'license_zpin' && verifiedLicense && (
-                <form onSubmit={handleLicenseZPinSubmit} className="space-y-6 text-left">
-                  <div className="flex items-center justify-between">
+            {/* STEP 3: Confirm 4-Digit Z-PIN -> Animated Verify & Open Workspaces */}
+            {authStep === 'license_zpin' && verifiedLicense && (
+              <form onSubmit={handleLicenseZPinSubmit} className="flex-1 flex flex-col justify-between text-left">
+                <div className="pt-12 sm:pt-[86px]">
+                  <div className="flex items-center justify-between mb-3">
+                    <label className="text-[13px] font-normal text-[#1F2937] dark:text-slate-200">
+                      Setup / enter your 4-digit Security PIN
+                    </label>
                     <button
                       type="button"
                       onClick={() => {
                         setAuthStep('license_password');
                         setPinDigits(['', '', '', '']);
+                        setPinBtnPhase('idle');
                         setError(null);
                       }}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer transition-colors"
+                      className="text-[12px] text-[#6B7280] hover:text-[#111827] dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
                     >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      <span>Back to Password</span>
+                      Back
                     </button>
-                    <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
-                      Step 2 of 2
-                    </span>
                   </div>
 
-                  <div>
-                    <h3 className="text-lg font-medium text-slate-900 dark:text-white tracking-tight">
-                      Enter your Z-PIN
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Confirm the 4-digit Z-PIN for <span className="text-slate-700 dark:text-slate-200 font-medium">{verifiedLicense.email}</span>
+                  <div className="flex items-center justify-start gap-3">
+                    {pinDigits.map((digit, index) => (
+                      <input
+                        key={index}
+                        ref={(el) => {
+                          pinInputRefs.current[index] = el;
+                        }}
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={4}
+                        disabled={loading || pinCooldownSeconds > 0}
+                        value={digit}
+                        onChange={(e) => handlePinDigitChange(index, e.target.value)}
+                        onKeyDown={(e) => handlePinKeyDown(index, e)}
+                        placeholder="0"
+                        aria-label={`Z-PIN digit ${index + 1}`}
+                        className="zp-pin-input w-[48px] h-[44px] text-center font-medium bg-white dark:bg-slate-900 border border-[#ECEEF2] dark:border-slate-700 text-[#111827] dark:text-white placeholder:text-[#A3A8B4] dark:placeholder:text-slate-500 outline-none focus:border-primary disabled:opacity-50 tabular-nums"
+                      />
+                    ))}
+                  </div>
+
+                  {pinCooldownSeconds > 0 ? (
+                    <p className="text-[12.5px] text-rose-600 dark:text-rose-400 mt-3">
+                      Too many failed attempts. Try again in {pinCooldownSeconds}s.
                     </p>
-                  </div>
+                  ) : remainingPinAttempts !== null ? (
+                    <p className="text-[12.5px] text-amber-600 dark:text-amber-400 mt-3">
+                      {remainingPinAttempts} {remainingPinAttempts === 1 ? 'attempt' : 'attempts'} remaining.
+                    </p>
+                  ) : null}
+                </div>
 
-                  <div className="pt-2">
-                    <div className="flex items-center justify-start gap-3">
-                      {pinDigits.map((digit, index) => (
-                        <input
-                          key={index}
-                          ref={(el) => {
-                            pinInputRefs.current[index] = el;
-                          }}
-                          type="password"
-                          inputMode="numeric"
-                          autoComplete="one-time-code"
-                          maxLength={4}
-                          disabled={loading || pinCooldownSeconds > 0}
-                          value={digit}
-                          onChange={(e) => handlePinDigitChange(index, e.target.value)}
-                          onKeyDown={(e) => handlePinKeyDown(index, e)}
-                          aria-label={`Z-PIN digit ${index + 1}`}
-                          className="w-14 h-14 text-center text-xl font-semibold tracking-widest bg-[#F2F4F8] dark:bg-slate-800 border border-slate-200/90 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white outline-none focus:border-[#1865E8] dark:focus:border-blue-500 focus:bg-white dark:focus:bg-slate-800/90 transition-all disabled:opacity-50"
-                        />
-                      ))}
-                    </div>
-
-                    {pinCooldownSeconds > 0 ? (
-                      <p className="text-xs text-rose-600 dark:text-rose-400 mt-3">
-                        Too many failed attempts. Try again in {pinCooldownSeconds}s.
-                      </p>
-                    ) : remainingPinAttempts !== null ? (
-                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-3">
-                        {remainingPinAttempts} {remainingPinAttempts === 1 ? 'attempt' : 'attempts'} remaining.
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-3 flex items-center gap-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
-                        <span>Verified securely against your hashed Z-PIN on the server.</span>
-                      </p>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
+                <div className="mt-auto pt-8">
+                  <PinVerifyButton
+                    phase={pinBtnPhase}
                     disabled={loading || pinDigits.join('').length !== 4 || pinCooldownSeconds > 0}
-                    className="w-full py-3.5 bg-[#1865E8] hover:bg-[#1357CE] text-white font-semibold text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer disabled:opacity-50"
-                  >
-                    {loading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        <span>Verifying Z-PIN &amp; Signing In...</span>
-                      </>
-                    ) : (
-                      <span>Verify &amp; Open Workspaces &gt;</span>
-                    )}
-                  </button>
-                </form>
-              )}
-            </div>
+                    lockedLabel={pinCooldownSeconds > 0 ? `Locked (${pinCooldownSeconds}s)` : null}
+                  />
+                </div>
+              </form>
+            )}
           </div>
         </div>
       </div>
@@ -1063,7 +1111,7 @@ const Auth = () => {
               Enter your registered email address to receive password reset instructions.
             </p>
             {forgotPwdMsg && (
-              <div className="p-3 mb-4 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs rounded-xl">
+              <div className="p-3 mb-4 bg-primary/10 border border-primary/25 text-primary dark:text-[var(--primary-on-dark)] text-xs rounded-xl">
                 {forgotPwdMsg}
               </div>
             )}
@@ -1076,7 +1124,7 @@ const Auth = () => {
                   value={forgotPwdEmail}
                   onChange={(e) => setForgotPwdEmail(e.target.value)}
                   placeholder="your.email@example.com"
-                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl text-xs outline-none focus:border-[#1865E8] dark:focus:border-blue-500"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 rounded-xl text-xs outline-none focus:border-primary"
                 />
               </div>
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -1090,7 +1138,7 @@ const Auth = () => {
                 <button
                   type="submit"
                   disabled={forgotPwdLoading}
-                  className="px-4 py-2 text-xs font-semibold bg-[#1865E8] hover:bg-[#1357CE] text-white rounded-lg shadow-sm flex items-center cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-semibold bg-primary hover:bg-primary-dark text-white rounded-lg shadow-sm flex items-center cursor-pointer disabled:opacity-50"
                 >
                   {forgotPwdLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" /> : null}
                   <span>Send Reset Email</span>
@@ -1134,7 +1182,7 @@ const Auth = () => {
               <button
                 type="button"
                 onClick={() => setShowForgotPinModal(false)}
-                className="px-4 py-2 text-xs font-semibold bg-[#1865E8] hover:bg-[#1357CE] text-white rounded-lg cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold bg-primary hover:bg-primary-dark text-white rounded-lg cursor-pointer"
               >
                 Understood
               </button>

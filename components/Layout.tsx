@@ -431,8 +431,8 @@ const Layout = () => {
 
   return (
     <div className="flex flex-col h-screen rounded-none bg-[#F7F8FC] dark:bg-slate-950 overflow-hidden font-sans transition-colors duration-300 relative">
-      {/* Unified Full-Width Two-Row Violet Header (Integrated Custom Title Bar in Electron) */}
-      <header className="w-full rounded-none bg-gradient-to-b from-[#f2f1fe] via-[#f5f5fe] to-[#f7f8fe] dark:from-[#161533] dark:via-[#121329] dark:to-slate-950 shrink-0 z-50 border-none select-none">
+      {/* Unified Full-Width Two-Row Edition-Themed Header (Integrated Custom Title Bar in Electron) */}
+      <header className="w-full rounded-none zp-header-surface shrink-0 z-50 border-none select-none">
         {/* Row 1: Brand Logo + App Name + Draggable Title Region + Desktop Window Controls */}
         <div
           onDoubleClick={desktopMode ? maximizeDesktopWindow : undefined}
@@ -442,7 +442,7 @@ const Layout = () => {
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(true)}
-              className="lg:hidden flex items-center justify-center p-1.5 hover:bg-[#e7e4fd] dark:hover:bg-white/10 rounded-[4px] cursor-pointer transition-colors shrink-0 electron-no-drag"
+              className="lg:hidden flex items-center justify-center p-1.5 hover:bg-[var(--header-pill-bg)] dark:hover:bg-white/10 rounded-[4px] cursor-pointer transition-colors shrink-0 electron-no-drag"
               title="Open Navigation Menu"
               aria-label="Open Navigation Menu"
             >
@@ -469,11 +469,11 @@ const Layout = () => {
                 }}
                 aria-expanded={showWorkspaceMenu}
                 aria-haspopup="menu"
-                className="h-[34px] max-w-full px-3 bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center gap-2 transition-colors border-none cursor-pointer"
+                className="h-[34px] max-w-full px-3 zp-header-pill text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center gap-2 transition-colors border-none cursor-pointer"
                 title={activeCompany?.name ? `Company: ${activeCompany.name}` : 'Select Company'}
                 aria-label="Company Selector"
               >
-                <Building2 className="w-4 h-4 text-[#4338ca] dark:text-indigo-300 stroke-[1.75] shrink-0" />
+                <Building2 className="w-4 h-4 text-primary dark:text-[var(--primary-on-dark)] stroke-[1.75] shrink-0" />
                 <span className="text-[13px] font-medium truncate">
                   {activeCompany?.name || 'Select Company'}
                 </span>
@@ -499,11 +499,11 @@ const Layout = () => {
                         <div
                           key={ws.id}
                           role="menuitem"
-                          className={`w-full flex items-center justify-between px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer group ${activeCompany?.id === ws.id ? 'bg-[#f2f1fe] dark:bg-indigo-950/50' : ''}`}
+                          className={`w-full flex items-center justify-between px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer group ${activeCompany?.id === ws.id ? 'zp-header-active' : ''}`}
                           onClick={() => handleSwitchWorkspace(ws)}
                         >
                           <div className="flex items-center min-w-0 flex-1">
-                            <Building2 className={`w-3.5 h-3.5 mr-2 shrink-0 ${activeCompany?.id === ws.id ? 'text-[#4338ca] dark:text-indigo-300' : 'text-slate-400'}`} />
+                            <Building2 className={`w-3.5 h-3.5 mr-2 shrink-0 ${activeCompany?.id === ws.id ? 'text-primary dark:text-[var(--primary-on-dark)]' : 'text-slate-400'}`} />
                             <span className={`truncate text-xs ${activeCompany?.id === ws.id ? 'font-semibold text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-300'}`}>{ws.name}</span>
                           </div>
                           <div className="flex items-center space-x-1 ml-2 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
@@ -547,7 +547,7 @@ const Layout = () => {
               <button
                 type="button"
                 onClick={() => setIsGlobalSearchOpen(true)}
-                className="w-[34px] h-[34px] bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center justify-center transition-colors border-none cursor-pointer"
+                className="w-[34px] h-[34px] zp-header-pill text-[#111827] dark:text-slate-100 rounded-[4px] flex items-center justify-center transition-colors border-none cursor-pointer"
                 title="Global Search (Ctrl + K)"
                 aria-label="Global Search"
               >
@@ -574,7 +574,7 @@ const Layout = () => {
                   }}
                   className={`h-[34px] px-2.5 rounded-[4px] font-medium text-[13px] flex items-center gap-1.5 whitespace-nowrap tabular-nums transition-colors border-none cursor-pointer shrink-0 ${
                     lifecycleState === 'trial' && !isExpired
-                      ? 'bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100'
+                      ? 'zp-header-pill text-[#111827] dark:text-slate-100'
                       : 'bg-rose-100 hover:bg-rose-200/80 dark:bg-rose-950/60 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300'
                   }`}
                   title={
@@ -588,7 +588,7 @@ const Layout = () => {
                     className={`w-4 h-4 shrink-0 stroke-[1.75] ${
                       daysRemaining <= 5
                         ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-[#4338ca] dark:text-indigo-300'
+                        : 'text-primary dark:text-[var(--primary-on-dark)]'
                     }`}
                   />
                   <span className="text-xs">{daysRemaining}d</span>
@@ -623,7 +623,7 @@ const Layout = () => {
             <button
               type="button"
               onClick={() => setIsExportDataOpen(true)}
-              className="h-[34px] w-[34px] rounded-[4px] flex items-center justify-center transition-colors bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none cursor-pointer shrink-0"
+              className="h-[34px] w-[34px] rounded-[4px] flex items-center justify-center transition-colors zp-header-pill text-[#111827] dark:text-slate-100 border-none cursor-pointer shrink-0"
               title="Export Workspace Data (Excel, CSV, JSON)"
               aria-label="Export Data"
             >
@@ -645,7 +645,7 @@ const Layout = () => {
               className={`h-[34px] w-[34px] rounded-[4px] flex items-center justify-center shrink-0 transition-colors ${
                 isReadOnly
                   ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 border border-slate-300 dark:border-slate-700 cursor-not-allowed'
-                  : 'bg-white dark:bg-slate-900 text-[#111827] dark:text-white border border-[#4338ca] dark:border-indigo-400 hover:bg-[#f2f1fe] dark:hover:bg-slate-800 cursor-pointer'
+                  : 'bg-white dark:bg-slate-900 text-[#111827] dark:text-white border border-primary dark:border-[var(--primary-on-dark)] hover:bg-[var(--header-active-bg)] dark:hover:bg-slate-800 cursor-pointer'
               }`}
               title={isReadOnly ? 'Evaluation Expired - Read Only Mode' : 'Quick Create'}
               aria-label="Quick Create"
@@ -661,7 +661,7 @@ const Layout = () => {
             <button
               type="button"
               onClick={toggleTheme}
-              className="h-[34px] w-[34px] rounded-[4px] bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none transition-colors cursor-pointer flex items-center justify-center shrink-0"
+              className="h-[34px] w-[34px] rounded-[4px] zp-header-pill text-[#111827] dark:text-slate-100 border-none transition-colors cursor-pointer flex items-center justify-center shrink-0"
               title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
               aria-label="Toggle Theme"
             >
@@ -679,7 +679,7 @@ const Layout = () => {
                 setSettingsInitialTab('business');
                 setIsSettingsModalOpen(true);
               }}
-              className="h-[34px] w-[34px] rounded-[4px] bg-[#e7e4fd] hover:bg-[#ddd9fc] dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-[#111827] dark:text-slate-100 border-none transition-colors cursor-pointer flex items-center justify-center shrink-0"
+              className="h-[34px] w-[34px] rounded-[4px] zp-header-pill text-[#111827] dark:text-slate-100 border-none transition-colors cursor-pointer flex items-center justify-center shrink-0"
               title="Workspace Settings"
               aria-label="Workspace Settings"
             >
@@ -779,7 +779,7 @@ const Layout = () => {
                   <div
                     key={item.path || iIdx}
                     className={`flex items-center justify-between px-2.5 py-1.5 rounded transition-colors group ${isActive
-                      ? 'bg-[#4338ca] text-white font-bold shadow-xs'
+                      ? 'bg-primary text-white font-bold shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
                     }`}
                   >

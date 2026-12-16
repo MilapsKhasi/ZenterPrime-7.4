@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Search, Loader2, Edit, XCircle, Plus, Printer, FileText, Lock, ArrowDownCircle } from 'lucide-react';
+import { Search, Loader2, Edit, XCircle, Plus, Printer, FileText, Lock, ArrowDownCircle, Palette } from 'lucide-react';
 import { formatDate, formatCurrency, getActiveCompanyId, normalizeBill, syncInvoiceItemsToItemsTable, isRejectedRecord, getLinkedPaymentStatus, sortTransactionsNewestFirst } from '../utils/helpers';
 import { rejectSalesInvoice, restoreRejectedSalesInvoice, moveRejectedToRecycleBin } from '../utils/rejectionHelper';
 import Modal from '../components/Modal';
@@ -13,6 +13,7 @@ import PageHeader from '../components/PageHeader';
 import SectionIcon from '../components/SectionIcon';
 import { supabase } from '../lib/supabase';
 import { InvoicePrintModal } from '../components/InvoicePrintModal';
+import { InvoiceThemeCustomizerModal } from '../components/InvoiceThemeCustomizerModal';
 import { PaymentVoucherModal } from '../components/PaymentVoucherModal';
 import { ActionMenu } from '../components/ActionMenu';
 import { RejectedEntryDetailsModal, RejectedEntryHistoryModal, buildRejectedActionMenuItems } from '../components/RejectedEntryModals';
@@ -30,6 +31,7 @@ const Sales = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<any | null>(null);
   const [printModalInvoice, setPrintModalInvoice] = useState<any | null>(null);
+  const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
   const [settlePayment, setSettlePayment] = useState<{
     isOpen: boolean;
     partyName: string;
@@ -441,26 +443,36 @@ const Sales = () => {
         title="Sales Ledger"
         subtitle="Generate sales invoices, track revenue, and manage customer accounts"
         actions={
-          <button
-            ref={newSaleBtnRef}
-            disabled={isReadOnly}
-            onClick={() => {
-              if (!isReadOnly) {
-                verifyAction('Create Sales Invoice', () => {
-                  setEditingInvoice(null);
-                  setIsModalOpen(true);
-                });
-              }
-            }}
-            className={`w-full sm:w-auto px-5 py-2.5 rounded-md font-medium text-sm flex items-center justify-center shadow-sm ${
-              isReadOnly
-                ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
-                : 'bg-primary text-white hover:bg-primary-dark cursor-pointer'
-            }`}
-            title={isReadOnly ? 'Evaluation Expired - Read Only Mode' : 'New Sale'}
-          >
-            {isReadOnly ? <Lock className="w-4 h-4 mr-2" /> : <Plus className="w-4 h-4 mr-2" />} New Sale
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setIsThemeModalOpen(true)}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Palette className="w-4 h-4 text-primary" />
+              <span>Change template theme</span>
+            </button>
+            <button
+              ref={newSaleBtnRef}
+              disabled={isReadOnly}
+              onClick={() => {
+                if (!isReadOnly) {
+                  verifyAction('Create Sales Invoice', () => {
+                    setEditingInvoice(null);
+                    setIsModalOpen(true);
+                  });
+                }
+              }}
+              className={`w-full sm:w-auto px-5 py-2.5 rounded-md font-medium text-sm flex items-center justify-center shadow-sm ${
+                isReadOnly
+                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
+                  : 'bg-primary text-white hover:bg-primary-dark cursor-pointer'
+              }`}
+              title={isReadOnly ? 'Evaluation Expired - Read Only Mode' : 'New Sale'}
+            >
+              {isReadOnly ? <Lock className="w-4 h-4 mr-2" /> : <Plus className="w-4 h-4 mr-2" />} New Sale
+            </button>
+          </div>
         }
       />
 
@@ -651,6 +663,11 @@ const Sales = () => {
         isOpen={!!printModalInvoice} 
         onClose={() => setPrintModalInvoice(null)} 
         invoice={printModalInvoice} 
+      />
+
+      <InvoiceThemeCustomizerModal
+        isOpen={isThemeModalOpen}
+        onClose={() => setIsThemeModalOpen(false)}
       />
 
       {settlePayment?.isOpen && (

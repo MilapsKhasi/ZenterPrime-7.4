@@ -56,6 +56,7 @@ export const SalesPurchaseChart: React.FC<SalesPurchaseChartProps> = ({
 
     updateTheme();
     window.addEventListener('appSettingsChanged', updateTheme);
+    window.addEventListener('editionThemeChanged', updateTheme);
 
     const observer = new MutationObserver(() => {
       updateTheme();
@@ -67,6 +68,7 @@ export const SalesPurchaseChart: React.FC<SalesPurchaseChartProps> = ({
 
     return () => {
       window.removeEventListener('appSettingsChanged', updateTheme);
+      window.removeEventListener('editionThemeChanged', updateTheme);
       observer.disconnect();
     };
   }, []);

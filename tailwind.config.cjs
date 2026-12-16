@@ -25,11 +25,11 @@ module.exports = {
       },
       colors: {
         primary: {
-          DEFAULT: 'var(--color-primary, #4338CA)',
-          dark: 'var(--color-primary-dark, #3730A3)',
-          light: 'var(--color-primary-light, #e0e7ff)',
+          DEFAULT: 'rgb(var(--color-primary-rgb, 67 56 202) / <alpha-value>)',
+          dark: 'rgb(var(--color-primary-dark-rgb, 55 48 163) / <alpha-value>)',
+          light: 'rgb(var(--color-primary-light-rgb, 224 231 255) / <alpha-value>)',
         },
-        link: '#2563EB',
+        link: 'rgb(var(--color-primary-rgb, 67 56 202) / <alpha-value>)',
         slate: {
           50: '#f9f9f9',
           100: '#F1F5F9',

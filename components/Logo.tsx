@@ -19,7 +19,7 @@ const Logo: React.FC<LogoProps> = ({
 }) => {
   return (
     <div 
-      className={`relative flex items-center justify-center rounded-[5px] overflow-hidden bg-[#4338ca] ${className}`}
+      className={`relative flex items-center justify-center rounded-[5px] overflow-hidden bg-primary ${className}`}
       style={{ 
         width: size, 
         height: size, 

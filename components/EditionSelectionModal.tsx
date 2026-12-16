@@ -76,7 +76,7 @@ export const EditionSelectionModal: React.FC<EditionSelectionModalProps> = ({
         {/* Header */}
         <div className="px-6 py-5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 bg-[#f7f8fe] dark:bg-slate-900/90">
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#4338ca] dark:text-indigo-400">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-primary dark:text-[var(--primary-on-dark)]">
               14-Day Free Trial
             </p>
             <h2
@@ -140,7 +140,7 @@ export const EditionSelectionModal: React.FC<EditionSelectionModalProps> = ({
                 type="button"
                 disabled={isBusy}
                 onClick={() => handleConfirmSelect('standard')}
-                className="mt-7 w-full h-11 px-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-[13.5px] font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="mt-7 w-full h-11 px-4 rounded-lg border border-[#4338ca]/40 dark:border-indigo-400/50 bg-white dark:bg-slate-800 hover:bg-[#4338ca] hover:text-white dark:hover:bg-[#4338ca] text-[#4338ca] dark:text-indigo-300 text-[13.5px] font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {selectingPlan === 'standard' ? (
                   <>
@@ -154,7 +154,7 @@ export const EditionSelectionModal: React.FC<EditionSelectionModalProps> = ({
             </div>
 
             {/* Professional Plan Card */}
-            <div className="bg-white dark:bg-slate-900 border-2 border-[#3b2fd9] dark:border-indigo-500 rounded-xl p-6 flex flex-col justify-between transition-colors">
+            <div className="bg-white dark:bg-slate-900 border-2 border-[#2563eb] dark:border-[#3b82f6] rounded-xl p-6 flex flex-col justify-between transition-colors">
               <div>
                 <div className="text-center pb-4 border-b border-slate-100 dark:border-slate-800">
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -181,7 +181,7 @@ export const EditionSelectionModal: React.FC<EditionSelectionModalProps> = ({
                 type="button"
                 disabled={isBusy}
                 onClick={() => handleConfirmSelect('professional')}
-                className="mt-7 w-full h-11 px-4 rounded-lg bg-[#3b2fd9] hover:bg-[#3126b8] dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-[13.5px] font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="mt-7 w-full h-11 px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-[13.5px] font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {selectingPlan === 'professional' ? (
                   <>

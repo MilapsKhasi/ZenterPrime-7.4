@@ -12,13 +12,13 @@ import {
 
 export const HeaderBrandMark: React.FC = () => (
   <div className="flex items-center gap-3 min-w-0 select-none">
-    <div className="w-[34px] h-[34px] rounded-[4px] bg-[#4338ca] flex items-center justify-center shrink-0">
+    <div className="w-[34px] h-[34px] rounded-[4px] bg-primary flex items-center justify-center shrink-0">
       <span className="text-white font-bold text-[18px] leading-none tracking-normal select-none">
         Z
       </span>
     </div>
     <div className="flex items-baseline gap-2 min-w-0">
-      <span className="text-[16px] font-medium text-[#4338ca] dark:text-indigo-300 tracking-normal leading-none whitespace-nowrap">
+      <span className="text-[16px] font-medium text-primary dark:text-[var(--primary-on-dark)] tracking-normal leading-none whitespace-nowrap">
         ZenterPrime
       </span>
       <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 leading-none whitespace-nowrap">
@@ -54,7 +54,7 @@ export const DesktopWindowControls: React.FC = () => {
       <button
         type="button"
         onClick={minimizeDesktopWindow}
-        className="w-[34px] h-[34px] rounded-[4px] flex items-center justify-center text-[#111827] dark:text-slate-200 hover:bg-[#e7e4fd] dark:hover:bg-white/10 cursor-pointer transition-colors"
+        className="w-[34px] h-[34px] rounded-[4px] flex items-center justify-center text-[#111827] dark:text-slate-200 hover:bg-[var(--header-pill-bg)] dark:hover:bg-white/10 cursor-pointer transition-colors"
         title="Minimize"
         aria-label="Minimize window"
       >
@@ -64,7 +64,7 @@ export const DesktopWindowControls: React.FC = () => {
       <button
         type="button"
         onClick={maximizeDesktopWindow}
-        className="w-[34px] h-[34px] rounded-[4px] flex items-center justify-center text-[#111827] dark:text-slate-200 hover:bg-[#e7e4fd] dark:hover:bg-white/10 cursor-pointer transition-colors"
+        className="w-[34px] h-[34px] rounded-[4px] flex items-center justify-center text-[#111827] dark:text-slate-200 hover:bg-[var(--header-pill-bg)] dark:hover:bg-white/10 cursor-pointer transition-colors"
         title={maximized ? 'Restore' : 'Maximize'}
         aria-label={maximized ? 'Restore window' : 'Maximize window'}
       >
@@ -96,7 +96,7 @@ export const DesktopStandaloneTitleBar: React.FC<{ variant?: 'default' | 'worksp
   const bgClass =
     variant === 'workspace'
       ? 'bg-[#F7F8FC] dark:bg-slate-950'
-      : 'bg-gradient-to-b from-[#f2f1fe] via-[#f5f5fe] to-[#f7f8fe] dark:from-[#161533] dark:via-[#121329] dark:to-slate-950';
+      : 'zp-header-surface';
 
   return (
     <div

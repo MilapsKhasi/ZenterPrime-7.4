@@ -32,6 +32,7 @@ import {
   FileText,
   FolderOutput,
   RotateCcw,
+  Palette,
 } from 'lucide-react';
 import {
   getActiveCompanyId,
@@ -55,6 +56,13 @@ import { listUserDevices, revokeUserDevice, RegisteredDeviceItem } from '../lib/
 import { createFullWorkspaceBackup, downloadBackupPackage } from '../utils/backupRestoreHelper';
 import { BackupRestoreModal } from '../components/BackupRestoreModal';
 import { SwitchTrialPlanModal } from '../components/SwitchTrialPlanModal';
+import { InvoiceThemeCustomizerModal } from '../components/InvoiceThemeCustomizerModal';
+import {
+  getFontById,
+  getTemplateById,
+  loadInvoiceTheme,
+  type InvoiceThemeConfig,
+} from '../utils/invoiceTheme';
 import {
   PLAN_CATALOG,
   formatLifecycleStateLabel,
@@ -131,6 +139,15 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
   const [saving, setSaving] = useState(false);
   const [userEmail, setUserEmail] = useState('');
   const [isSwitchPlanModalOpen, setIsSwitchPlanModalOpen] = useState(false);
+  const [isInvoiceThemeModalOpen, setIsInvoiceThemeModalOpen] = useState(false);
+  const [invoiceTheme, setInvoiceTheme] = useState<InvoiceThemeConfig>(() => loadInvoiceTheme(cid));
+
+  useEffect(() => {
+    setInvoiceTheme(loadInvoiceTheme(cid));
+    const onThemeChange = () => setInvoiceTheme(loadInvoiceTheme(getActiveCompanyId()));
+    window.addEventListener('invoiceThemeChanged', onThemeChange);
+    return () => window.removeEventListener('invoiceThemeChanged', onThemeChange);
+  }, [cid]);
 
   // Inline feedback banners
   const [businessNotice, setBusinessNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -1291,6 +1308,47 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
                   </p>
                 </button>
               </div>
+
+              <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3.5">
+                <div>
+                  <h4 className="text-sm font-medium text-slate-900 dark:text-white">
+                    Printable GST Tax Invoice Theme
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Choose from 10 GST invoice templates and customize colors, typography, and printed sections.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className="w-9 h-9 rounded-lg border border-black/10 shrink-0 flex items-center justify-center text-white"
+                      style={{ backgroundColor: invoiceTheme.accentColor }}
+                    >
+                      <Palette className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                        {getTemplateById(invoiceTheme.templateId).name}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>{getFontById(invoiceTheme.fontFamily).label}</span>
+                        <span>·</span>
+                        <span className="font-mono uppercase">{invoiceTheme.accentColor}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsInvoiceThemeModalOpen(true)}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-primary hover:bg-primary-dark text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    <span>Change template theme</span>
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -2058,6 +2116,12 @@ const Settings: React.FC<SettingsProps> = ({ onClose, initialTab = 'business' })
         accountEmail={accountEmail || userEmail || ''}
         userId={currentUserId}
         onConfirmSwitch={handleConfirmSwitchTrialPlan}
+      />
+
+      <InvoiceThemeCustomizerModal
+        isOpen={isInvoiceThemeModalOpen}
+        onClose={() => setIsInvoiceThemeModalOpen(false)}
+        onSaved={(saved) => setInvoiceTheme(saved)}
       />
     </div>
   );

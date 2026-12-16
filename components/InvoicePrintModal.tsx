@@ -1,41 +1,26 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Printer, X } from 'lucide-react';
+import { Check, Loader2, Palette, Printer, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { getActiveCompanyId, getAppSettings, parseInvoiceItems } from '../utils/helpers';
+import {
+  GstInvoiceDocument,
+  type GstInvoiceDocumentData,
+  numberToWords
+} from './GstInvoiceDocument';
+import { InvoiceThemeCustomizerModal } from './InvoiceThemeCustomizerModal';
+import {
+  getTemplateById,
+  loadInvoiceTheme,
+  type InvoiceThemeConfig
+} from '../utils/invoiceTheme';
+import { downloadInvoiceElementAsPdf } from '../utils/invoicePdfDownload';
+
+export { numberToWords };
 
 interface InvoicePrintModalProps {
   isOpen: boolean;
   onClose: () => void;
   invoice: any;
-}
-
-export function numberToWords(num: number): string {
-  if (isNaN(num) || num === 0) return 'Rupees Zero only...';
-
-  const a = [
-    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
-    'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'
-  ];
-  const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-
-  const inWords = (n: number): string => {
-    if (n < 20) return a[n];
-    if (n < 100) return b[Math.floor(n / 10)] + (n % 10 !== 0 ? ' ' + a[n % 10] : '');
-    if (n < 1000) return a[Math.floor(n / 100)] + ' Hundred' + (n % 100 !== 0 ? ' ' + inWords(n % 100) : '');
-    if (n < 100000) return inWords(Math.floor(n / 1000)) + ' Thousand' + (n % 1000 !== 0 ? ' ' + inWords(n % 1000) : '');
-    if (n < 10000000) return inWords(Math.floor(n / 100000)) + ' Lakh' + (n % 100000 !== 0 ? ' ' + inWords(n % 100000) : '');
-    return inWords(Math.floor(n / 10000000)) + ' Crore' + (n % 10000000 !== 0 ? ' ' + inWords(n % 10000000) : '');
-  };
-
-  const integerPart = Math.floor(Math.abs(num));
-  const decimalPart = Math.round((Math.abs(num) - integerPart) * 100);
-
-  let str = 'Rupees ' + inWords(integerPart);
-  if (decimalPart > 0) {
-    str += ' and ' + inWords(decimalPart) + ' Paise';
-  }
-  str += ' only...';
-  return str;
 }
 
 const formatInvoiceDate = (dStr: string) => {
@@ -53,7 +38,36 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({ isOpen, on
   const [company, setCompany] = useState<any>({});
   const [partnerInfo, setPartnerInfo] = useState<any>(null);
   const [customer, setCustomer] = useState<any>(null);
+  const [invoiceTheme, setInvoiceTheme] = useState<InvoiceThemeConfig>(() => loadInvoiceTheme(cid));
+  const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
+  const [downloadState, setDownloadState] = useState<'idle' | 'generating' | 'done'>('idle');
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const invoiceRef = useRef<HTMLDivElement>(null);
+  const downloadResetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (downloadResetTimerRef.current !== null) {
+        window.clearTimeout(downloadResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setDownloadState('idle');
+      setDownloadError(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    setInvoiceTheme(loadInvoiceTheme(cid));
+    const handleThemeUpdate = () => {
+      setInvoiceTheme(loadInvoiceTheme(getActiveCompanyId()));
+    };
+    window.addEventListener('invoiceThemeChanged', handleThemeUpdate);
+    return () => window.removeEventListener('invoiceThemeChanged', handleThemeUpdate);
+  }, [cid, isOpen]);
 
   useEffect(() => {
     if (!isOpen || !invoice) return;
@@ -212,13 +226,19 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({ isOpen, on
     };
   });
 
-  const appliedCharges = dutiesAndTaxes.filter((d: any) => {
-    const amt = parseFloat(d.amount) || 0;
-    return amt !== 0 && !['CGST', 'SGST', 'IGST'].includes((d.name || '').toUpperCase());
-  });
+  const appliedCharges = dutiesAndTaxes
+    .filter((d: any) => {
+      const amt = parseFloat(d.amount) || 0;
+      return amt !== 0 && !['CGST', 'SGST', 'IGST'].includes((d.name || '').toUpperCase());
+    })
+    .map((d: any) => ({
+      name: d.name || 'Charge',
+      amount: parseFloat(d.amount) || 0,
+      type: d.type
+    }));
 
-  const sumAdditionalCharges = appliedCharges.reduce((acc: number, d: any) => {
-    const amt = parseFloat(d.amount) || 0;
+  const sumAdditionalCharges = appliedCharges.reduce((acc: number, d) => {
+    const amt = parseFloat(String(d.amount)) || 0;
     return acc + (d.type === 'Deduction' ? -Math.abs(amt) : amt);
   }, 0);
 
@@ -231,10 +251,70 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({ isOpen, on
   const bankAccount = payment?.account_number || company?.account_number || company?.raw_data?.account_number || '';
   const bankIfsc = payment?.ifsc || company?.ifsc_code || company?.ifsc || company?.raw_data?.ifsc || '';
 
-  const blankRowsNeeded = Math.max(0, 8 - calculatedItems.length);
+  const docData: GstInvoiceDocumentData = {
+    docTitle,
+    companyName,
+    companyAddress,
+    companyPhone,
+    companyGstin,
+    hasGstin,
+    customerName,
+    customerAddress,
+    customerPhone,
+    customerGstin,
+    customerStateCountry,
+    shipToName,
+    shipToAddress,
+    invoiceNo,
+    invoiceDate,
+    poNumber,
+    isInterState,
+    items: calculatedItems,
+    totalQty,
+    totalAmount,
+    totalCgst,
+    totalSgst,
+    totalIgst,
+    totalSubtotal,
+    appliedCharges,
+    taxableVal,
+    gstVal,
+    grandTotalVal,
+    bankName,
+    bankHolder,
+    bankAccount,
+    bankIfsc
+  };
 
-  const handlePrint = () => {
-    // Print feature disabled: not available on this device
+  const activeTemplate = getTemplateById(invoiceTheme.templateId);
+
+  const handleDownloadInvoice = async () => {
+    if (!invoiceRef.current || downloadState === 'generating') return;
+    setDownloadError(null);
+    setDownloadState('generating');
+
+    if (downloadResetTimerRef.current !== null) {
+      window.clearTimeout(downloadResetTimerRef.current);
+      downloadResetTimerRef.current = null;
+    }
+
+    try {
+      await downloadInvoiceElementAsPdf({
+        element: invoiceRef.current,
+        docTitle,
+        invoiceNo,
+        customerName
+      });
+      setDownloadState('done');
+      downloadResetTimerRef.current = window.setTimeout(() => {
+        setDownloadState('idle');
+        downloadResetTimerRef.current = null;
+      }, 2200);
+    } catch (err) {
+      console.error('Failed to download invoice PDF:', err);
+      setDownloadState('idle');
+      setDownloadError('Could not generate the invoice PDF. Please try again.');
+    }
   };
 
   return (
@@ -303,18 +383,13 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({ isOpen, on
           .exact-a4-page {
             box-shadow: none !important;
             margin: 0 !important;
-            border: none !important;
             width: 210mm !important;
             height: 297mm !important;
             min-height: 297mm !important;
             max-height: 297mm !important;
-            padding: 10mm !important;
             box-sizing: border-box !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
             overflow: hidden !important;
             background: #ffffff !important;
           }
@@ -324,370 +399,63 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({ isOpen, on
             break-inside: avoid !important;
           }
         }
-
-        /* Screen & Print Container Styles with Enhanced Readable Font Sizes */
-        .exact-a4-page {
-          width: 210mm;
-          min-height: 297mm;
-          height: 297mm;
-          padding: 10mm;
-          background: #ffffff;
-          box-sizing: border-box;
-          position: relative;
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-          font-size: 12.5px;
-          line-height: 1.4;
-          color: #1e293b;
-        }
-
-        .exact-a4-page .header-grid {
-          display: table;
-          width: 100%;
-          border-bottom: 1px solid #e2e8f0;
-          padding-bottom: 14px;
-          margin-bottom: 14px;
-        }
-
-        .exact-a4-page .header-col-left {
-          display: table-cell;
-          width: 50%;
-          vertical-align: top;
-          padding-right: 16px;
-        }
-
-        .exact-a4-page .header-col-right {
-          display: table-cell;
-          width: 50%;
-          vertical-align: top;
-          padding-left: 20px;
-          border-left: 1px solid #e2e8f0;
-        }
-
-        .exact-a4-page .company-title {
-          font-size: 22px;
-          font-weight: 800;
-          color: #D32F2F;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          margin-bottom: 8px;
-          line-height: 1.15;
-        }
-
-        .exact-a4-page .doc-title {
-          font-size: 22px;
-          font-weight: 800;
-          color: #0f172a;
-          letter-spacing: -0.2px;
-          margin-bottom: 8px;
-          line-height: 1.15;
-        }
-
-        .exact-a4-page .info-table {
-          width: 100%;
-          border-collapse: collapse;
-        }
-
-        .exact-a4-page .info-table td {
-          padding: 3px 0;
-          font-size: 12px;
-          vertical-align: top;
-        }
-
-        .exact-a4-page .info-label {
-          color: #64748b;
-          font-weight: 400;
-          width: 38%;
-        }
-
-        .exact-a4-page .info-value {
-          color: #0f172a;
-          font-weight: 500;
-          text-align: right;
-        }
-
-        .exact-a4-page .info-value.bold {
-          font-weight: 700;
-          font-family: 'Roboto Mono', ui-monospace, monospace;
-        }
-
-        .exact-a4-page .party-card {
-          border: 1px solid #D5E0EB;
-          margin-bottom: 14px;
-          background: #ffffff;
-        }
-
-        .exact-a4-page .party-card-header {
-          display: table;
-          width: 100%;
-          background-color: #F4F8FA;
-          border-bottom: 1px solid #D5E0EB;
-        }
-
-        .exact-a4-page .party-card-cell-header {
-          display: table-cell;
-          width: 50%;
-          padding: 7px 12px;
-          vertical-align: middle;
-        }
-
-        .exact-a4-page .party-card-cell-header:first-child {
-          border-right: 1px solid #D5E0EB;
-        }
-
-        .exact-a4-page .party-card-header-inner {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-        }
-
-        .exact-a4-page .party-tag {
-          color: #64748b;
-          font-size: 11.5px;
-        }
-
-        .exact-a4-page .party-name {
-          font-weight: 700;
-          color: #0f172a;
-          text-transform: uppercase;
-          font-size: 12.5px;
-        }
-
-        .exact-a4-page .party-card-body {
-          display: table;
-          width: 100%;
-        }
-
-        .exact-a4-page .party-card-cell-body {
-          display: table-cell;
-          width: 50%;
-          padding: 10px 12px;
-          vertical-align: top;
-        }
-
-        .exact-a4-page .party-card-cell-body:first-child {
-          border-right: 1px solid #D5E0EB;
-        }
-
-        .exact-a4-page .items-container {
-          width: 100%;
-          margin-bottom: 12px;
-        }
-
-        .exact-a4-page .items-table {
-          width: 100%;
-          table-layout: fixed;
-          border-collapse: collapse;
-        }
-
-        .exact-a4-page .items-table th {
-          background-color: #D32F2F !important;
-          color: #ffffff !important;
-          font-weight: 600;
-          font-size: 11.5px;
-          text-transform: uppercase;
-          padding: 8px 6px;
-          letter-spacing: 0.3px;
-          border: none;
-        }
-
-        .exact-a4-page .items-table td {
-          padding: 7px 6px;
-          font-size: 12px;
-          color: #1e293b;
-          vertical-align: middle;
-          border-bottom: 1px solid #f1f5f9;
-        }
-
-        .exact-a4-page .col-sr        { width: 5%;  text-align: center; }
-        .exact-a4-page .col-desc      { width: 27%; text-align: left; }
-        .exact-a4-page .col-hsn       { width: 9%;  text-align: center; font-family: monospace; }
-        .exact-a4-page .col-qty       { width: 7%;  text-align: center; font-family: monospace; }
-        .exact-a4-page .col-rate      { width: 9%;  text-align: right;  font-family: monospace; }
-        .exact-a4-page .col-amt       { width: 11%; text-align: right;  font-family: monospace; }
-        .exact-a4-page .col-tax       { width: 7%;  text-align: center; font-family: monospace; }
-        .exact-a4-page .col-cgst      { width: 8%;  text-align: right;  font-family: monospace; }
-        .exact-a4-page .col-sgst      { width: 8%;  text-align: right;  font-family: monospace; }
-        .exact-a4-page .col-subtotal  { width: 9%;  text-align: right;  font-family: monospace; }
-
-        .exact-a4-page .items-table tbody tr.empty-row td {
-          border-bottom: 1px solid #f8fafc;
-          height: 24px;
-        }
-
-        .exact-a4-page .items-table tfoot tr {
-          background-color: #EBF3FA !important;
-          border-top: 1px solid #D5E0EB;
-          border-bottom: 1px solid #D5E0EB;
-          font-weight: 700;
-          color: #0f172a;
-        }
-
-        .exact-a4-page .items-table tfoot td {
-          padding: 8px 6px;
-          font-size: 12px;
-          font-weight: 700;
-          color: #0f172a;
-          border: none;
-        }
-
-        .exact-a4-page .calc-section {
-          display: table;
-          width: 100%;
-          margin-bottom: 12px;
-        }
-
-        .exact-a4-page .calc-left {
-          display: table-cell;
-          width: 50%;
-          vertical-align: top;
-          padding-right: 18px;
-        }
-
-        .exact-a4-page .calc-right {
-          display: table-cell;
-          width: 50%;
-          vertical-align: top;
-          padding-left: 18px;
-        }
-
-        .exact-a4-page .section-label-italic {
-          font-size: 11.5px;
-          font-style: italic;
-          color: #64748b;
-          margin-bottom: 4px;
-        }
-
-        .exact-a4-page .section-divider-line {
-          border-bottom: 1px solid #cbd5e1;
-          margin-bottom: 6px;
-        }
-
-        .exact-a4-page .words-container {
-          font-size: 12px;
-          font-weight: 700;
-          color: #0f172a;
-          line-height: 1.45;
-        }
-
-        .exact-a4-page .calc-table {
-          width: 100%;
-          border-collapse: collapse;
-        }
-
-        .exact-a4-page .calc-table td {
-          padding: 3.5px 0;
-          font-size: 12px;
-        }
-
-        .exact-a4-page .calc-table .label {
-          color: #475569;
-          font-weight: 500;
-        }
-
-        .exact-a4-page .calc-table .val {
-          text-align: right;
-          font-weight: 600;
-          font-family: 'Roboto Mono', ui-monospace, monospace;
-          color: #0f172a;
-        }
-
-        .exact-a4-page .grand-total-banner {
-          background-color: #EBF3FA !important;
-          border: 1px solid #D5E0EB;
-          padding: 8px 12px;
-          margin-top: 8px;
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          font-weight: 700;
-          font-size: 13.5px;
-          color: #0f172a;
-        }
-
-        .exact-a4-page .grand-total-amount {
-          font-size: 14.5px;
-          font-weight: 800;
-          font-family: 'Roboto Mono', ui-monospace, monospace;
-        }
-
-        .exact-a4-page .footer-section {
-          display: table;
-          width: 100%;
-          border-top: 1px solid #e2e8f0;
-          padding-top: 12px;
-          margin-top: auto;
-        }
-
-        .exact-a4-page .footer-left {
-          display: table-cell;
-          width: 50%;
-          vertical-align: top;
-          padding-right: 18px;
-        }
-
-        .exact-a4-page .footer-right {
-          display: table-cell;
-          width: 50%;
-          vertical-align: bottom;
-          text-align: right;
-          padding-left: 18px;
-        }
-
-        .exact-a4-page .signatory-box {
-          display: inline-block;
-          text-align: center;
-          width: 200px;
-        }
-
-        .exact-a4-page .signatory-company {
-          font-size: 11.5px;
-          font-style: italic;
-          color: #64748b;
-          margin-bottom: 38px;
-          text-align: right;
-        }
-
-        .exact-a4-page .signatory-line {
-          border-bottom: 1px solid #cbd5e1;
-          margin-bottom: 4px;
-        }
-
-        .exact-a4-page .signatory-text {
-          font-size: 11.5px;
-          font-style: italic;
-          color: #64748b;
-        }
       `}} />
 
-      <div className="invoice-print-container w-full max-w-[950px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[96vh] print:max-h-none print:border-none print:shadow-none print:rounded-none">
-        
-        <div className="print-modal-header flex items-center justify-between px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0 print:hidden">
-          <div className="flex-1" />
-          
-          <div className="flex items-center gap-4">
-            <span className="text-base font-semibold text-slate-800 dark:text-slate-100">Print Preview</span>
-            <div className="relative group inline-flex items-center">
-              <button
-                type="button"
-                disabled
-                className="flex items-center gap-2 bg-[#D32F2F]/70 text-white px-5 py-2 rounded-md font-semibold text-sm cursor-not-allowed shadow-none select-none transition-all"
-                title="Print feature is currently not available in this device"
-              >
-                <span>Print Invoice</span>
-                <Printer className="w-4 h-4" />
-              </button>
-              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 bg-slate-900/95 text-white text-xs font-normal rounded-md shadow-xl whitespace-nowrap pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-50 border border-slate-700">
-                Print feature is currently not available in this device
-                <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-slate-900/95" />
-              </div>
-            </div>
+      <div className="invoice-print-container w-full max-w-[960px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[96vh] print:max-h-none print:border-none print:shadow-none print:rounded-none">
+        <div className="print-modal-header flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0 print:hidden">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Print Preview</span>
+            <span className="text-slate-300 dark:text-slate-700">|</span>
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/10"
+                style={{ backgroundColor: invoiceTheme.accentColor }}
+              />
+              <span className="truncate">{activeTemplate.name}</span>
+            </span>
           </div>
 
-          <div className="flex-1 flex justify-end">
+          <div className="flex items-center gap-2.5">
             <button
+              type="button"
+              onClick={() => setIsThemeModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-100 text-xs font-medium transition-colors cursor-pointer"
+            >
+              <Palette className="w-3.5 h-3.5 text-primary" />
+              <span>Change template theme</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={downloadState === 'generating'}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-md font-semibold text-xs transition-colors cursor-pointer disabled:opacity-75 disabled:cursor-wait ${
+                downloadState === 'done'
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-primary hover:bg-primary-dark text-white'
+              }`}
+              title="Download invoice PDF in exact selected template layout"
+            >
+              {downloadState === 'generating' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Downloading...</span>
+                </>
+              ) : downloadState === 'done' ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Downloaded</span>
+                </>
+              ) : (
+                <>
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Invoice</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
               className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
               title="Close Preview"
@@ -697,266 +465,36 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({ isOpen, on
           </div>
         </div>
 
-        <div className="invoice-print-scroll flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-100/80 dark:bg-slate-950 flex justify-center print:p-0 print:bg-white print:overflow-visible">
-          <div
-            ref={invoiceRef}
-            className="exact-a4-page shadow-lg print:shadow-none"
-          >
-            <div>
-              <div className="header-grid">
-                <div className="header-col-left">
-                  <div className="company-title">{companyName}</div>
-                  <table className="info-table">
-                    <tbody>
-                      <tr>
-                        <td className="info-label">Phone</td>
-                        <td className="info-value">{companyPhone || '—'}</td>
-                      </tr>
-                      <tr>
-                        <td className="info-label">GSTIN</td>
-                        <td className="info-value bold">{companyGstin || 'URD'}</td>
-                      </tr>
-                      <tr>
-                        <td className="info-label">Address</td>
-                        <td className="info-value">{companyAddress || '—'}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="header-col-right">
-                  <div className="doc-title">{docTitle}</div>
-                  <table className="info-table">
-                    <tbody>
-                      <tr>
-                        <td className="info-label">Invoice Number</td>
-                        <td className="info-value bold">{invoiceNo || '—'}</td>
-                      </tr>
-                      <tr>
-                        <td className="info-label">Invoice Date</td>
-                        <td className="info-value bold">{invoiceDate || '—'}</td>
-                      </tr>
-                      <tr>
-                        <td className="info-label">Purchase Order Number</td>
-                        <td className="info-value bold">{poNumber || '—'}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="party-card">
-                <div className="party-card-header">
-                  <div className="party-card-cell-header">
-                    <div className="party-card-header-inner">
-                      <span className="party-tag">Billed to</span>
-                      <span className="party-name">{customerName}</span>
-                    </div>
-                  </div>
-                  <div className="party-card-cell-header">
-                    <div className="party-card-header-inner">
-                      <span className="party-tag">Shipped to</span>
-                      <span className="party-name">{shipToName}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="party-card-body">
-                  <div className="party-card-cell-body">
-                    <table className="info-table">
-                      <tbody>
-                        <tr>
-                          <td className="info-label">GSTIN</td>
-                          <td className="info-value bold">{customerGstin || '—'}</td>
-                        </tr>
-                        <tr>
-                          <td className="info-label">Phone</td>
-                          <td className="info-value">{customerPhone || '—'}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="party-card-cell-body">
-                    <table className="info-table">
-                      <tbody>
-                        <tr>
-                          <td className="info-label">Address</td>
-                          <td className="info-value">{shipToAddress || '—'}</td>
-                        </tr>
-                        <tr>
-                          <td className="info-label">State & Country</td>
-                          <td className="info-value bold">{customerStateCountry}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-
-              <div className="items-container">
-                <table className="items-table">
-                  <thead>
-                    <tr>
-                      <th className="col-sr">Sr</th>
-                      <th className="col-desc">Particulars</th>
-                      <th className="col-hsn">HSN</th>
-                      <th className="col-qty">QTY</th>
-                      <th className="col-rate">Rate</th>
-                      <th className="col-amt">Amount</th>
-                      {hasGstin ? (
-                        <>
-                          <th className="col-tax">Tax %</th>
-                          <th className="col-cgst">{isInterState ? 'IGST' : 'CGST'}</th>
-                          <th className="col-sgst">{isInterState ? '—' : 'SGST'}</th>
-                        </>
-                      ) : (
-                        <>
-                          <th className="col-tax">—</th>
-                          <th className="col-cgst">—</th>
-                          <th className="col-sgst">—</th>
-                        </>
-                      )}
-                      <th className="col-subtotal">Subtotal</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {calculatedItems.map((item: any, idx: number) => (
-                      <tr key={`item-${idx}`}>
-                        <td className="col-sr">{idx + 1}</td>
-                        <td className="col-desc" style={{ fontWeight: 700 }}>{item.name}</td>
-                        <td className="col-hsn">{item.hsn || '—'}</td>
-                        <td className="col-qty">{item.qty}</td>
-                        <td className="col-rate">{item.rate.toFixed(2)}</td>
-                        <td className="col-amt">{item.amount.toFixed(2)}</td>
-                        {hasGstin ? (
-                          <>
-                            <td className="col-tax">{item.taxRate}%</td>
-                            <td className="col-cgst">{isInterState ? item.igst.toFixed(2) : item.cgst.toFixed(2)}</td>
-                            <td className="col-sgst">{isInterState ? '—' : item.sgst.toFixed(2)}</td>
-                          </>
-                        ) : (
-                          <>
-                            <td className="col-tax">—</td>
-                            <td className="col-cgst">—</td>
-                            <td className="col-sgst">—</td>
-                          </>
-                        )}
-                        <td className="col-subtotal" style={{ fontWeight: 700 }}>{item.subtotal.toFixed(2)}</td>
-                      </tr>
-                    ))}
-                    {Array.from({ length: blankRowsNeeded }).map((_, idx) => (
-                      <tr key={`blank-${idx}`} className="empty-row">
-                        <td colSpan={10}>&nbsp;</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td className="col-sr"></td>
-                      <td className="col-desc" style={{ fontWeight: 700 }}>Total</td>
-                      <td className="col-hsn"></td>
-                      <td className="col-qty">{totalQty}</td>
-                      <td className="col-rate"></td>
-                      <td className="col-amt">{totalAmount.toFixed(2)}</td>
-                      {hasGstin ? (
-                        <>
-                          <td className="col-tax"></td>
-                          <td className="col-cgst">{isInterState ? totalIgst.toFixed(2) : totalCgst.toFixed(2)}</td>
-                          <td className="col-sgst">{isInterState ? '—' : totalSgst.toFixed(2)}</td>
-                        </>
-                      ) : (
-                        <>
-                          <td className="col-tax"></td>
-                          <td className="col-cgst"></td>
-                          <td className="col-sgst"></td>
-                        </>
-                      )}
-                      <td className="col-subtotal">{totalSubtotal.toFixed(2)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-
-              <div className="calc-section">
-                <div className="calc-left">
-                  <div className="section-label-italic">Grand Total in words</div>
-                  <div className="section-divider-line"></div>
-                  <div className="words-container">
-                    {numberToWords(grandTotalVal)}
-                  </div>
-                </div>
-
-                <div className="calc-right">
-                  <table className="calc-table">
-                    <tbody>
-                      <tr>
-                        <td className="label">Taxable Amount</td>
-                        <td className="val">{taxableVal.toFixed(2)}</td>
-                      </tr>
-                      {hasGstin && (
-                        <tr>
-                          <td className="label">GST Amount</td>
-                          <td className="val">{gstVal.toFixed(2)}</td>
-                        </tr>
-                      )}
-                      {appliedCharges.map((ch: any, idx: number) => (
-                        <tr key={idx}>
-                          <td className="label">{ch.name}</td>
-                          <td className="val">
-                            {ch.type === 'Deduction' ? `-${Math.abs(ch.amount).toFixed(2)}` : parseFloat(ch.amount || 0).toFixed(2)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-
-                  <div className="grand-total-banner">
-                    <span>Grand Total</span>
-                    <span className="grand-total-amount">{grandTotalVal.toFixed(2)}</span>
-                  </div>
-                </div>
-              </div>
-
-            </div>
-
-            <div className="footer-section">
-              <div className="footer-left">
-                <div className="section-label-italic">Bank Details</div>
-                <div className="section-divider-line"></div>
-                <table className="info-table">
-                  <tbody>
-                    <tr>
-                      <td className="info-label">Bank</td>
-                      <td className="info-value">{bankName || '—'}</td>
-                    </tr>
-                    <tr>
-                      <td className="info-label">A/c Holder</td>
-                      <td className="info-value">{bankHolder || companyName || '—'}</td>
-                    </tr>
-                    <tr>
-                      <td className="info-label">A/c Number</td>
-                      <td className="info-value bold">{bankAccount || '—'}</td>
-                    </tr>
-                    <tr>
-                      <td className="info-label">IFSC Code</td>
-                      <td className="info-value bold">{bankIfsc || '—'}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="footer-right">
-                <div className="signatory-company">for {companyName}</div>
-                <div className="signatory-box">
-                  <div className="signatory-line"></div>
-                  <div className="signatory-text">Authorized Signatory</div>
-                </div>
-              </div>
-            </div>
-
+        {downloadError && (
+          <div className="px-5 py-2 bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2 print:hidden">
+            <span>{downloadError}</span>
+            <button
+              type="button"
+              onClick={() => setDownloadError(null)}
+              className="text-rose-500 hover:text-rose-700 dark:hover:text-rose-200 cursor-pointer"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
+        )}
+
+        <div className="invoice-print-scroll flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-100/80 dark:bg-slate-950 flex justify-center print:p-0 print:bg-white print:overflow-visible">
+          <GstInvoiceDocument
+            data={docData}
+            theme={invoiceTheme}
+            innerRef={invoiceRef}
+            className="shadow-lg print:shadow-none"
+          />
         </div>
       </div>
+
+      <InvoiceThemeCustomizerModal
+        isOpen={isThemeModalOpen}
+        onClose={() => setIsThemeModalOpen(false)}
+        previewData={docData}
+        onSaved={(savedTheme) => setInvoiceTheme(savedTheme)}
+      />
     </div>
   );
 };

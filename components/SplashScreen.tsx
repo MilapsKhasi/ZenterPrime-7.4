@@ -96,7 +96,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ isAppReady, onComple
     >
       <div className="flex flex-col items-center text-center px-6">
         {/* Brand Mark — solid accent color, zero gradient, zero glow, zero shadow */}
-        <div className="zp-splash-logo w-14 h-14 rounded-[14px] bg-[#4338CA] flex items-center justify-center">
+        <div className="zp-splash-logo w-14 h-14 rounded-[14px] bg-primary flex items-center justify-center">
           <svg
             width="28"
             height="28"
@@ -133,7 +133,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ isAppReady, onComple
             }`}
             aria-hidden={!showLoader}
           >
-            <div className="h-full w-1/2 rounded-full bg-[#4338CA] zp-splash-loader-bar" />
+            <div className="h-full w-1/2 rounded-full bg-primary zp-splash-loader-bar" />
           </div>
         </div>
       </div>

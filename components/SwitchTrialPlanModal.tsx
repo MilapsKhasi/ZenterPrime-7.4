@@ -169,7 +169,7 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#e7e4fd] dark:bg-indigo-950/70 text-[#4338ca] dark:text-indigo-300 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-primary/15 text-primary dark:text-[var(--primary-on-dark)] flex items-center justify-center shrink-0">
               <ArrowRightLeft className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -206,6 +206,7 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
                 const catalog = PLAN_CATALOG[planId];
                 const isSelected = targetPlan === planId;
                 const isCurrent = currentPlan === planId;
+                const isProOption = planId === 'professional';
                 return (
                   <button
                     key={planId}
@@ -217,7 +218,9 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
                     }}
                     className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
                       isSelected
-                        ? 'border-[#3b2fd9] dark:border-indigo-500 bg-[#f5f4ff] dark:bg-indigo-950/40'
+                        ? isProOption
+                          ? 'border-[#2563eb] dark:border-blue-500 bg-[#eff6ff] dark:bg-blue-950/40'
+                          : 'border-[#4338ca] dark:border-indigo-500 bg-[#eef2ff] dark:bg-indigo-950/40'
                         : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-slate-300 dark:hover:border-slate-600'
                     }`}
                   >
@@ -226,16 +229,26 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
                         {catalog.name}
                       </span>
                       {isSelected && (
-                        <span className="w-4 h-4 rounded-full bg-[#3b2fd9] dark:bg-indigo-500 text-white flex items-center justify-center shrink-0">
+                        <span
+                          className={`w-4 h-4 rounded-full text-white flex items-center justify-center shrink-0 ${
+                            isProOption ? 'bg-[#2563eb]' : 'bg-[#4338ca]'
+                          }`}
+                        >
                           <Check className="w-2.5 h-2.5 stroke-[3]" />
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-semibold text-[#3b2fd9] dark:text-indigo-400 tabular-nums mt-1">
+                    <div
+                      className={`text-xs font-semibold tabular-nums mt-1 ${
+                        isProOption
+                          ? 'text-[#2563eb] dark:text-blue-400'
+                          : 'text-[#4338ca] dark:text-indigo-400'
+                      }`}
+                    >
                       ₹{catalog.pricing.yearly.toLocaleString('en-IN')}/yr
                     </div>
                     <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isCurrent ? 'Current plan' : planId === 'professional' ? 'All Standard + Pro' : 'Core features only'}
+                      {isCurrent ? 'Current plan' : isProOption ? 'All Standard + Pro' : 'Core features only'}
                     </div>
                   </button>
                 );
@@ -264,7 +277,7 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
               }}
               disabled={submitting}
               placeholder="Enter your registered account email"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-xs outline-none focus:border-[#3b2fd9] dark:focus:border-indigo-400 transition-colors"
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-xs outline-none focus:border-primary transition-colors"
             />
           </div>
 
@@ -290,7 +303,7 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
                   }}
                   onKeyDown={(e) => handlePinKeyDown(idx, e)}
                   aria-label={`Z-PIN digit ${idx + 1}`}
-                  className="h-11 text-center text-base font-bold font-mono tracking-widest rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:border-[#3b2fd9] dark:focus:border-indigo-400 transition-colors"
+                  className="h-11 text-center text-base font-bold font-mono tracking-widest rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:border-primary transition-colors"
                 />
               ))}
             </div>
@@ -324,7 +337,11 @@ export const SwitchTrialPlanModal: React.FC<SwitchTrialPlanModalProps> = ({
             <button
               type="submit"
               disabled={submitting || targetPlan === currentPlan}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#3b2fd9] hover:bg-[#3126b8] dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                targetPlan === 'professional'
+                  ? 'bg-[#2563eb] hover:bg-[#1d4ed8]'
+                  : 'bg-[#4338ca] hover:bg-[#3730a3]'
+              }`}
             >
               {submitting ? (
                 <>

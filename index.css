@@ -73,18 +73,76 @@
   --control-height: 38px;
   --control-height-lg: 44px;
 
-  /* ERP Theme Brand */
-  --brand: #4338CA;
-  --brand-dark: #3730A3;
-  --brand-light: #818CF8;
-  --accent: #4338CA;
-  --accent-soft: #E0E7FF;
-  --accent-subtle: #EEF2FF;
+  /* Edition Brand Defaults — Standard Edition (#4338ca) */
+  --brand: #4338ca;
+  --brand-dark: #3730a3;
+  --brand-light: #a5b4fc;
+  --accent: #4338ca;
+  --accent-soft: #e0e7ff;
+  --accent-subtle: #eef2ff;
   --brand-gradient: linear-gradient(180deg, #4338ca, #606eff);
 
-  --color-primary: #4338CA;
-  --color-primary-dark: #3730A3;
-  --color-primary-light: #E0E7FF;
+  --color-primary: #4338ca;
+  --color-primary-rgb: 67 56 202;
+  --color-primary-dark: #3730a3;
+  --color-primary-dark-rgb: 55 48 163;
+  --color-primary-light: #e0e7ff;
+  --color-primary-light-rgb: 224 231 255;
+  --primary-on-dark: #a5b4fc;
+
+  /* Edition-aware Header & Chrome Surfaces (Standard) */
+  --header-bg: linear-gradient(180deg, #f2f1fe 0%, #f5f5fe 55%, #f7f8fe 100%);
+  --header-pill-bg: #e7e4fd;
+  --header-pill-hover: #ddd9fc;
+  --header-active-bg: #f2f1fe;
+}
+
+/* Professional Edition (#2563eb) */
+[data-edition="professional"] {
+  --brand: #2563eb;
+  --brand-dark: #1d4ed8;
+  --brand-light: #93c5fd;
+  --accent: #2563eb;
+  --accent-soft: #dbeafe;
+  --accent-subtle: #eff6ff;
+  --brand-gradient: linear-gradient(180deg, #2563eb, #60a5fa);
+
+  --color-primary: #2563eb;
+  --color-primary-rgb: 37 99 235;
+  --color-primary-dark: #1d4ed8;
+  --color-primary-dark-rgb: 29 78 216;
+  --color-primary-light: #dbeafe;
+  --color-primary-light-rgb: 219 234 254;
+  --primary-on-dark: #93c5fd;
+
+  --header-bg: linear-gradient(180deg, #eef5ff 0%, #f3f8ff 55%, #f7faff 100%);
+  --header-pill-bg: #dbeafe;
+  --header-pill-hover: #c6dffd;
+  --header-active-bg: #eff6ff;
+}
+
+/* Developer Account (#1946ba) */
+[data-edition="developer"] {
+  --brand: #1946ba;
+  --brand-dark: #133694;
+  --brand-light: #93b4fd;
+  --accent: #1946ba;
+  --accent-soft: #d9e4fc;
+  --accent-subtle: #edf2fd;
+  --brand-gradient: linear-gradient(180deg, #1946ba, #3b6de8);
+
+  --color-primary: #1946ba;
+  --color-primary-rgb: 25 70 186;
+  --color-primary-dark: #133694;
+  --color-primary-dark-rgb: 19 54 148;
+  --color-primary-light: #d9e4fc;
+  --color-primary-light-rgb: 217 228 252;
+  --primary-on-dark: #93b4fd;
+
+  --header-bg: linear-gradient(180deg, #edf2fd 0%, #f2f5fe 55%, #f6f8fe 100%);
+  --header-pill-bg: #dce6fb;
+  --header-pill-hover: #c6d7f9;
+  --header-active-bg: #edf2fd;
 }
 
 [data-theme="invoice"] {
@@ -117,6 +175,41 @@
   --text-muted: #64748B;
   --border: #1E293B;
   --border-strong: #334155;
+
+  --header-bg: linear-gradient(180deg, #161533 0%, #121329 55%, #020617 100%);
+  --header-pill-bg: rgba(49, 46, 129, 0.55);
+  --header-pill-hover: rgba(67, 56, 202, 0.48);
+  --header-active-bg: rgba(49, 46, 129, 0.45);
+}
+
+.dark[data-edition="professional"] {
+  --header-bg: linear-gradient(180deg, #101e3b 0%, #0d172e 55%, #020617 100%);
+  --header-pill-bg: rgba(30, 58, 138, 0.55);
+  --header-pill-hover: rgba(37, 99, 235, 0.45);
+  --header-active-bg: rgba(30, 58, 138, 0.45);
+}
+
+.dark[data-edition="developer"] {
+  --header-bg: linear-gradient(180deg, #0c1736 0%, #09122b 55%, #020617 100%);
+  --header-pill-bg: rgba(25, 70, 186, 0.38);
+  --header-pill-hover: rgba(25, 70, 186, 0.55);
+  --header-active-bg: rgba(25, 70, 186, 0.34);
+}
+
+.zp-header-surface {
+  background-image: var(--header-bg);
+}
+
+.zp-header-pill {
+  background-color: var(--header-pill-bg);
+}
+
+.zp-header-pill:hover {
+  background-color: var(--header-pill-hover);
+}
+
+.zp-header-active {
+  background-color: var(--header-active-bg);
 }
 
 body {
@@ -825,4 +918,567 @@ table td.selector-col {
     transform: none !important;
   }
 }
+
+/* =========================================
+   CINEMATIC LAUNCH INTRO CHOREOGRAPHY
+   Explicitly opts in over the global 0.001ms reset
+   Act 1 (0.00s-1.05s): Zoom in to speed
+   Act 2 (0.80s-2.55s): Architectural gate parts open
+   Act 3 (1.05s-3.60s): Rays emerge from center & grow up slowly
+   Act 4 (2.75s-4.75s): ZenterPrime logo & text materialize
+   Act 5 (4.85s-5.55s): Smooth fade directly into Login panel
+   ========================================= */
+@keyframes zpLaunchStageEnter {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes zpLaunchCameraZoom {
+  0% {
+    transform: scale(0.94);
+  }
+  28% {
+    transform: scale(1.13);
+  }
+  62% {
+    transform: scale(1.035);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes zpLaunchSpeedStreaks {
+  0% {
+    opacity: 0;
+    transform: scale(0.32);
+  }
+  28% {
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.35);
+  }
+}
+
+@keyframes zpLaunchSpeedRing {
+  0% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  35% {
+    opacity: 0.5;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+
+@keyframes zpLaunchSeamIgnite {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.08) scaleX(0.5);
+  }
+  32% {
+    opacity: 0.92;
+    transform: scaleY(0.85) scaleX(1);
+  }
+  65% {
+    opacity: 0.75;
+    transform: scaleY(1.05) scaleX(2.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(1.12) scaleX(8);
+  }
+}
+
+@keyframes zpLaunchGateLeftOpen {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  12% {
+    transform: translate3d(-1.4%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-105%, 0, 0);
+  }
+}
+
+@keyframes zpLaunchGateRightOpen {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  12% {
+    transform: translate3d(1.4%, 0, 0);
+  }
+  100% {
+    transform: translate3d(105%, 0, 0);
+  }
+}
+
+@keyframes zpLaunchSoftGradientRise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -44%) scale(0.28, 0.2);
+  }
+  42% {
+    opacity: 0.82;
+    transform: translate(-50%, -49%) scale(0.86, 0.82);
+  }
+  100% {
+    opacity: 0.68;
+    transform: translate(-50%, -50%) scale(1.12, 1.06);
+  }
+}
+
+@keyframes zpLaunchHaloBloom {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.32);
+  }
+  50% {
+    opacity: 0.78;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+  100% {
+    opacity: 0.62;
+    transform: translate(-50%, -50%) scale(1.14);
+  }
+}
+
+@keyframes zpLaunchLogoReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.8);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes zpLaunchZStrokeDraw {
+  0% {
+    stroke-dashoffset: 56;
+    opacity: 0.35;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes zpLaunchWordmarkReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+    letter-spacing: 0.14em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    letter-spacing: -0.025em;
+  }
+}
+
+@keyframes zpLaunchSubtitleReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zpLaunchStageExit {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.zp-launch-overlay {
+  animation-name: zpLaunchStageEnter !important;
+  animation-duration: 280ms !important;
+  animation-delay: 0ms !important;
+  animation-timing-function: ease-out !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity;
+}
+
+.zp-launch-overlay.zp-launch-exiting {
+  animation-name: zpLaunchStageExit !important;
+  animation-duration: 620ms !important;
+  animation-delay: 0ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+}
+
+.zp-launch-camera {
+  animation-name: zpLaunchCameraZoom !important;
+  animation-duration: 3800ms !important;
+  animation-delay: 0ms !important;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform;
+}
+
+.zp-launch-speed-streaks {
+  opacity: 0;
+  animation-name: zpLaunchSpeedStreaks !important;
+  animation-duration: 1150ms !important;
+  animation-delay: 0ms !important;
+  animation-timing-function: cubic-bezier(0.2, 0.85, 0.3, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-speed-ring {
+  opacity: 0;
+  animation-name: zpLaunchSpeedRing !important;
+  animation-duration: 1050ms !important;
+  animation-delay: 80ms !important;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-seam-beam {
+  opacity: 0;
+  transform-origin: 50% 50%;
+  animation-name: zpLaunchSeamIgnite !important;
+  animation-duration: 1850ms !important;
+  animation-delay: 520ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-gate-left {
+  animation-name: zpLaunchGateLeftOpen !important;
+  animation-duration: 1750ms !important;
+  animation-delay: 820ms !important;
+  animation-timing-function: cubic-bezier(0.65, 0, 0.2, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform;
+}
+
+.zp-launch-gate-right {
+  animation-name: zpLaunchGateRightOpen !important;
+  animation-duration: 1750ms !important;
+  animation-delay: 820ms !important;
+  animation-timing-function: cubic-bezier(0.65, 0, 0.2, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform;
+}
+
+.zp-launch-soft-rise {
+  opacity: 0;
+  animation-name: zpLaunchSoftGradientRise !important;
+  animation-duration: 2450ms !important;
+  animation-delay: 1050ms !important;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-halo {
+  opacity: 0;
+  animation-name: zpLaunchHaloBloom !important;
+  animation-duration: 2350ms !important;
+  animation-delay: 1250ms !important;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-logo-wrap {
+  opacity: 0;
+  animation-name: zpLaunchLogoReveal !important;
+  animation-duration: 950ms !important;
+  animation-delay: 2750ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-z-path {
+  stroke-dasharray: 56;
+  stroke-dashoffset: 56;
+  animation-name: zpLaunchZStrokeDraw !important;
+  animation-duration: 750ms !important;
+  animation-delay: 3000ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+}
+
+.zp-launch-title {
+  opacity: 0;
+  animation-name: zpLaunchWordmarkReveal !important;
+  animation-duration: 900ms !important;
+  animation-delay: 3250ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-subtitle {
+  opacity: 0;
+  animation-name: zpLaunchSubtitleReveal !important;
+  animation-duration: 750ms !important;
+  animation-delay: 3650ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: opacity, transform;
+}
+
+.zp-launch-countdown-bar {
+  transition-property: transform !important;
+  transition-duration: 120ms !important;
+  transition-timing-function: linear !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zp-launch-camera,
+  .zp-launch-speed-streaks,
+  .zp-launch-speed-ring,
+  .zp-launch-gate-left,
+  .zp-launch-gate-right,
+  .zp-launch-soft-rise,
+  .zp-launch-halo,
+  .zp-launch-logo-wrap,
+  .zp-launch-title,
+  .zp-launch-subtitle {
+    animation-duration: 300ms !important;
+    animation-delay: 0ms !important;
+    transform: none !important;
+  }
+}
+
+/* =========================================
+   AUTH & PIN SCREEN INPUTS + VERIFY BUTTON ANIMATION
+   Explicitly opts in over the global 0.001ms reset
+   ========================================= */
+input.zp-auth-input,
+input.zp-pin-input {
+  border-radius: 6px !important;
+  transition-property: border-color, background-color, box-shadow !important;
+  transition-duration: 160ms !important;
+  transition-timing-function: ease-out !important;
+}
+
+input.zp-pin-input {
+  font-size: 15px !important;
+}
+
+.zp-pin-cta-btn {
+  transition-property: filter, opacity, transform !important;
+  transition-duration: 160ms !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+@keyframes zpPinTextSlideOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(52px, 0, 0);
+  }
+}
+
+@keyframes zpPinLockSlideIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(-76px, 0, 0) scale(0.92);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(4px, 0, 0) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes zpPinLockShakeOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(-3px, 0, 0) rotate(-14deg) scale(1.06);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(3px, 0, 0) rotate(14deg) scale(1.08);
+  }
+  42% {
+    opacity: 1;
+    transform: translate3d(-2.5px, 0, 0) rotate(-11deg) scale(1.08);
+  }
+  56% {
+    opacity: 1;
+    transform: translate3d(2px, 0, 0) rotate(9deg) scale(1.06);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(-3deg) scale(1.04);
+  }
+  78% {
+    opacity: 0.9;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) rotate(10deg) scale(0.42);
+  }
+}
+
+@keyframes zpPinTickPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-12deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.14) rotate(2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes zpPinTickStrokeDraw {
+  0% {
+    stroke-dashoffset: 32;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes zpPinVerifiedTextIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.zp-pin-text-slide-out {
+  animation-name: zpPinTextSlideOut !important;
+  animation-duration: 240ms !important;
+  animation-delay: 0ms !important;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform, opacity;
+}
+
+.zp-pin-lock-slide-in {
+  opacity: 0;
+  animation-name: zpPinLockSlideIn !important;
+  animation-duration: 340ms !important;
+  animation-delay: 110ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform, opacity;
+}
+
+.zp-pin-lock-shake-out {
+  animation-name: zpPinLockShakeOut !important;
+  animation-duration: 560ms !important;
+  animation-delay: 0ms !important;
+  animation-timing-function: cubic-bezier(0.36, 0.07, 0.19, 0.97) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform, opacity;
+}
+
+.zp-pin-tick-pop-in {
+  opacity: 0;
+  animation-name: zpPinTickPopIn !important;
+  animation-duration: 340ms !important;
+  animation-delay: 450ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform, opacity;
+}
+
+.zp-pin-tick-path {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 32;
+  animation-name: zpPinTickStrokeDraw !important;
+  animation-duration: 280ms !important;
+  animation-delay: 520ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+}
+
+.zp-pin-verified-text-in {
+  opacity: 0;
+  animation-name: zpPinVerifiedTextIn !important;
+  animation-duration: 280ms !important;
+  animation-delay: 560ms !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-fill-mode: forwards !important;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zp-pin-text-slide-out,
+  .zp-pin-lock-slide-in,
+  .zp-pin-lock-shake-out,
+  .zp-pin-tick-pop-in,
+  .zp-pin-tick-path,
+  .zp-pin-verified-text-in {
+    animation-duration: 120ms !important;
+    animation-delay: 0ms !important;
+  }
+}
+
+/* =========================================
+   PRINTABLE GST INVOICE THEME TYPOGRAPHY SCOPE
+   Overrides the app-wide Ubuntu font rule only inside
+   the printable GST invoice document & font selector previews
+   ========================================= */
+.zp-invoice-sheet,
+.zp-invoice-sheet *,
+.zp-invoice-sheet *::before,
+.zp-invoice-sheet *::after {
+  font-family: var(--inv-font-family, 'Ubuntu', sans-serif) !important;
+}
+
+.zp-invoice-sheet .inv-mono {
+  font-family: var(--inv-mono-family, 'JetBrains Mono', ui-monospace, monospace) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.zp-font-sample,
+.zp-font-sample * {
+  font-family: var(--sample-font, 'Ubuntu', sans-serif) !important;
+}
+
+
+
 

@@ -52,7 +52,7 @@ export const NewVoucherDropdown: React.FC<NewVoucherDropdownProps> = ({
         className={`px-3.5 font-medium text-xs rounded capitalize flex items-center justify-between gap-1.5 shadow-sm transition-none h-10 ${
           isReadOnly
             ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed border border-slate-300 dark:border-slate-700'
-            : 'bg-[#4338ca] text-white hover:bg-[#3730a3] cursor-pointer'
+            : 'bg-primary text-white hover:bg-primary-dark cursor-pointer'
         }`}
       >
         {isReadOnly ? <Lock className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5 stroke-[2.5]" />}

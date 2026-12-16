@@ -52,6 +52,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
   isDeviceVerifiedRef.current = isDeviceVerified;
 
   const verifiedUserIdRef = React.useRef<string | null>(null);
+  const checkedUserIdRef = React.useRef<string | null>(null);
   const currentUserIdRef = React.useRef<string | null>(null);
   currentUserIdRef.current = currentUserId;
   const wasOfflineVerifiedRef = React.useRef<boolean>(false);
@@ -79,6 +80,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
             setIsDeviceVerified(true);
             setDeviceVerifiedSession(true);
             verifiedUserIdRef.current = 'local-user-1';
+            checkedUserIdRef.current = 'local-user-1';
             setLastVerified(Date.now());
             setIsCheckingDevice(false);
             return;
@@ -90,6 +92,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
 
         if (!user) {
           verifiedUserIdRef.current = null;
+          checkedUserIdRef.current = null;
           setIsCheckingDevice(false);
           setIsDeviceVerified(false);
           setIsPinEnrolled(false);
@@ -103,6 +106,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
         // If user switched accounts, reset previous verification state & purge stale IDB scope immediately
         if (currentUserIdRef.current && currentUserIdRef.current !== user.id) {
           verifiedUserIdRef.current = null;
+          checkedUserIdRef.current = null;
           setIsDeviceVerified(false);
           setDeviceVerifiedSession(false);
           setIsPinEnrolled(false);
@@ -124,11 +128,12 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
 
         setCurrentUserId(user.id);
 
-        if (!isDeviceVerifiedRef.current || verifiedUserIdRef.current !== user.id) {
+        if (checkedUserIdRef.current !== user.id && (!isDeviceVerifiedRef.current || verifiedUserIdRef.current !== user.id)) {
           setIsCheckingDevice(true);
         }
 
         const result = await checkDeviceAuthorization(user.id);
+        checkedUserIdRef.current = user.id;
 
         if (result.rateLimit) {
           setRateLimit(result.rateLimit);
@@ -210,6 +215,7 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
       if (event === 'SIGNED_OUT' || !session?.user) {
         const prevUid = verifiedUserIdRef.current || currentUserIdRef.current;
         verifiedUserIdRef.current = null;
+        checkedUserIdRef.current = null;
         wasOfflineVerifiedRef.current = false;
         setIsDeviceVerified(false);
         setDeviceVerifiedSession(false);
@@ -224,18 +230,24 @@ export const DeviceVerificationProvider: React.FC<{ children: ReactNode }> = ({ 
       }
 
       if (event === 'SIGNED_IN') {
-        const isSameUser = Boolean(
+        const isSameVerifiedUser = Boolean(
           verifiedUserIdRef.current && sessionUserId && verifiedUserIdRef.current === sessionUserId
         );
-        if (!isDeviceVerifiedRef.current || !isSameUser) {
-          if (!isSameUser) {
+        const isSameCheckedUser = Boolean(
+          checkedUserIdRef.current && sessionUserId && checkedUserIdRef.current === sessionUserId
+        );
+        if (!isDeviceVerifiedRef.current || !isSameVerifiedUser) {
+          if (!isSameCheckedUser) {
             verifiedUserIdRef.current = null;
+            checkedUserIdRef.current = null;
             wasOfflineVerifiedRef.current = false;
             setIsDeviceVerified(false);
             setDeviceVerifiedSession(false);
             setIsPinEnrolled(false);
+            checkStatus(true);
+          } else {
+            checkStatus(false);
           }
-          checkStatus(true);
         }
       } else if (event === 'TOKEN_REFRESHED') {
         const isSameUser = Boolean(
